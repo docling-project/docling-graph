@@ -101,14 +101,13 @@ Export graphs to Cypher script format.
 class CypherExporter(BaseExporter):
     """Export graph to Cypher script."""
     
-    def export(self) -> None:
-        """
-        Export to Cypher script.
-        
-        Creates:
-            - graph.cypher: Cypher CREATE statements
-        """
+    def __init__(self, ..., batch_size: int | None = None) -> None: ...
+
+    def export(self, graph: nx.DiGraph, output_path: Path) -> None:
+        """Write the graph as a Cypher script to output_path."""
 ```
+
+**Batched output:** by default the script holds one statement per node and per relationship. With `batch_size=N`, rows are grouped per node label and per relationship type into `UNWIND` statements of at most `N` rows, which is what large graphs need to import in reasonable time. `docling-graph merge` uses batches of 1,000 (see [merge command](../usage/cli/merge-command.md)). A non-positive `batch_size` raises `ValueError`.
 
 **Output Format:**
 

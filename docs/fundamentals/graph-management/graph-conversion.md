@@ -162,6 +162,11 @@ The registry's `get_node_id()` derives an ID from a content fingerprint — a `b
 - **Entities** (have `graph_id_fields` in `model_config`): the fingerprint is computed from those fields only, so two instances with the same identity field values always get the same ID regardless of other differing fields.
 - **Components** (`is_entity=False`, no `graph_id_fields`): the fingerprint is computed from *all* non-empty scalar fields, so identical components are deduplicated by content.
 
+Identity values are canonicalized before hashing (case, accents, spacing and punctuation are ignored), so `Acme Corp.` and `ACME CORP` are the same node. Separators between groups of digits are kept, so `1.10` and `11.0`, or `A-1 10` and `A-11 0`, stay distinct nodes.
+
+!!! note "Node IDs across versions"
+    The canonicalization rules occasionally change between releases, which changes the node ID of affected entities (most recently: identifiers containing several digit groups, such as `INV-2024-001`). IDs are stable within a version. When combining graphs produced by different versions, `docling-graph merge --rekey` recomputes every ID from the identity attributes first; it is applied automatically when the template or ledger is available (see the [merge command](../../usage/cli/merge-command.md)).
+
 This logic is internal to `NodeIDRegistry` — to change how a model's identity is derived, set `graph_id_fields` on that model's `model_config` rather than subclassing the registry (see [Key Concepts: Node ID Generation](../../introduction/key-concepts.md#node-id-generation)).
 
 ---

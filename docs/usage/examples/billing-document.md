@@ -13,8 +13,8 @@ Extract complete structured data from billing documents (invoices, credit notes,
 ## Prerequisites
 
 ```bash
-# Install
-pip install docling-graph
+# Install (the docling extra converts the PDF locally)
+pip install "docling-graph[docling]"
 
 # Verify installation
 uv run docling-graph --version

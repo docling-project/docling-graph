@@ -14,8 +14,8 @@ Extract personal information from ID cards and identity documents using vision-b
 ## Prerequisites
 
 ```bash
-# Install
-pip install docling-graph
+# Install (VLM backend; includes local document conversion)
+pip install "docling-graph[vlm]"
 ```
 
 ---

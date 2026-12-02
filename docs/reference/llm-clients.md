@@ -102,6 +102,36 @@ for result in client.get_json_response_stream(
 
 ---
 
+## Token Usage
+
+Every `LiteLLMClient` carries a `usage` tracker that records calls, errors and input/output tokens per call type. The pipeline writes its snapshot to `metadata.json` under `results.llm_usage` and logs a one-line total at the end of a run.
+
+```python
+snapshot = client.usage.snapshot()
+print(snapshot["calls"], snapshot["prompt_tokens"], snapshot["completion_tokens"])
+client.usage.reset()
+```
+
+## Provider Errors
+
+A failed provider call raises `ClientError` with `details["error_kind"]` set to one of `authentication`, `rate_limit`, `timeout`, `context_window`, `not_found`, `server` or `connection` when the failure can be classified. Branch on it instead of matching message text; see [Exceptions](exceptions.md#clienterror).
+
+## Recording and Replaying Calls
+
+`RecordReplayClient` wraps a real client to record its answers to a cassette file, or replays a cassette with no model at all. It is what the regression harness in `docling_graph.evaluation` uses to hold extraction quality to F1 floors in CI (see `benchmarks/README.md` in the repository).
+
+```python
+from docling_graph.llm_clients.replay import RecordReplayClient
+
+recorder = RecordReplayClient("cassette.json", inner=real_client)  # record
+# ... run the pipeline with llm_client=recorder ...
+recorder.save()
+
+replayer = RecordReplayClient("cassette.json")  # replay, no network
+```
+
+Entries are keyed by a hash of the prompt, schema and output budget, so a changed prompt is a deliberate miss rather than a stale answer.
+
 ## Custom LLM Clients
 
 You can supply your own LLM client so the pipeline uses your inference URL, auth, or protocol while docling-graph still builds prompts, schemas, and runs the normal extraction flow.
@@ -109,6 +139,8 @@ You can supply your own LLM client so the pipeline uses your inference URL, auth
 **Contract:** Your client must implement `LLMClientProtocol`: a single method
 
 - `get_json_response(self, prompt: str | Mapping[str, str], schema_json: str) -> dict | list`
+
+A client may also accept an optional `max_tokens: int | None = None` keyword. When it does, the pipeline passes each call's output budget through it; clients without the parameter keep working unchanged.
 
 Pass it to the pipeline via `PipelineConfig(llm_client=your_client)` (or `run_pipeline({"llm_client": your_client, ...})`). When `llm_client` is set, the pipeline uses it and does not initialize a provider/model client from config.
 

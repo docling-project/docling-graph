@@ -178,6 +178,8 @@ raise ClientError(
 )
 ```
 
+**Error kind:** when a provider failure can be classified, `details["error_kind"]` is one of `authentication`, `rate_limit`, `timeout`, `context_window`, `not_found`, `server` or `connection`.
+
 **Usage:**
 
 ```python
@@ -191,7 +193,7 @@ def process_with_retry(config, max_retries=3):
             run_pipeline(config)
             return
         except ClientError as e:
-            if "rate limit" in str(e).lower():
+            if e.details.get("error_kind") == "rate_limit":
                 wait_time = 2 ** attempt
                 print(f"Rate limited. Waiting {wait_time}s...")
                 time.sleep(wait_time)
