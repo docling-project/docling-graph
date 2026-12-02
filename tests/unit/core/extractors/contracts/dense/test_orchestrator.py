@@ -1497,6 +1497,43 @@ def test_orchestrator_reconciliation_rebases_subbatch_indices():
     assert len(out) == len(skeleton) - 1
 
 
+def test_orchestrator_reconciliation_windows_group_similar_identifiers():
+    """Two aliases discovered far apart must reach the SAME reconciliation call;
+    windows in discovery order never compared them."""
+    from docling_graph.core.extractors.contracts.dense import orchestrator as orch_mod
+    from tests.fixtures.sample_templates.test_template import SampleCompany
+
+    cap = orch_mod._RECONCILE_MAX_INSTANCES_PER_CALL
+    seen_together: list[bool] = []
+
+    def mock_llm(*, prompt: Any, schema_json: str, context: str, **kwargs: Any) -> dict[str, Any]:
+        lines = [ln for ln in prompt["user"].splitlines() if ": {" in ln]
+        short = next((i for i, ln in enumerate(lines) if '"zeta@x.com"' in ln), None)
+        long = next((i for i, ln in enumerate(lines) if '"zeta@x.com (old)"' in ln), None)
+        if short is not None and long is not None:
+            seen_together.append(True)
+            return {"merges": [{"path": "employees[]", "keep": long, "merge": [short]}]}
+        return {"merges": []}
+
+    orch = DenseOrchestrator(
+        llm_call_fn=mock_llm, template=SampleCompany, config=DenseOrchestratorConfig()
+    )
+    spec_by_path = {s.path: s for s in orch._catalog.nodes}
+    skeleton = [{"path": "employees[]", "ids": {"email": "zeta@x.com"}, "parent": None}]
+    skeleton += [
+        {"path": "employees[]", "ids": {"email": f"user{i:04d}@x.com"}, "parent": None}
+        for i in range(2 * cap)
+    ]
+    skeleton += [{"path": "employees[]", "ids": {"email": "zeta@x.com (old)"}, "parent": None}]
+
+    out, merged = orch._run_skeleton_reconciliation(skeleton, spec_by_path, "t")
+
+    assert seen_together == [True]
+    assert merged == 1
+    remaining = [n["ids"]["email"] for n in out]
+    assert "zeta@x.com (old)" in remaining and "zeta@x.com" not in remaining
+
+
 def test_warn_over_discovery_flags_dominant_path(caplog):
     """A path holding far more instances than the median is flagged (no cap)."""
     import logging

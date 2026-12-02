@@ -275,7 +275,7 @@ def test_skeleton_prompt_includes_path_choice_rule():
         allowed_paths=[""],
     )
     system = prompt["system"]
-    assert "SEMANTIC FIELD GUIDANCE" in system
+    assert "given with each CATALOG entry" in system
     assert "never place an instance at a path whose description does not fit" in system
 
 
@@ -481,3 +481,51 @@ def test_fill_prompt_does_not_embed_the_schema():
     )
     assert "=== SCHEMA" not in prompt["user"]
     assert "target schema" in prompt["user"]
+
+
+def test_skeleton_prompt_puts_static_catalog_before_batch_content():
+    """Everything identical across a run's batches comes first (cacheable prefix)."""
+    kwargs = dict(
+        catalog_block='- "" (Root) ids=[]',
+        total_batches=3,
+        allowed_paths=[""],
+        global_context="HEAD",
+        semantic_guide='- "" (Root) ids=[] — The document.',
+    )
+    # Parallel mode: no cross-batch list, so every call shares system + catalog.
+    first = get_skeleton_batch_prompt(batch_markdown="FIRST BATCH", batch_index=0, **kwargs)
+    second = get_skeleton_batch_prompt(batch_markdown="SECOND BATCH", batch_index=1, **kwargs)
+
+    assert first["system"] == second["system"]
+    user = first["user"]
+    assert user.index("=== CATALOG") < user.index("[Batch 1/3]") < user.index("FIRST BATCH")
+    shared = 0
+    while user[shared] == second["user"][shared]:
+        shared += 1
+    assert user[:shared].rstrip().endswith("[Batch")  # diverges only at the batch number
+    assert "=== END CATALOG ===" in user[:shared]
+
+
+def test_skeleton_prompt_lists_each_path_once():
+    """The semantic guide already carries every catalog line; no second listing."""
+    catalog_block = '- "" (Root) ids=[]\n- items[] (Item) ids=[code]'
+    guide = '- "" (Root) ids=[] — The document.\n- items[] (Item) ids=[code] — A line item.'
+    with_guide = get_skeleton_batch_prompt(
+        batch_markdown="doc",
+        catalog_block=catalog_block,
+        batch_index=0,
+        total_batches=1,
+        allowed_paths=["", "items[]"],
+        semantic_guide=guide,
+    )["user"]
+    assert with_guide.count("- items[] (Item) ids=[code]") == 1
+    assert "A line item." in with_guide
+
+    without_guide = get_skeleton_batch_prompt(
+        batch_markdown="doc",
+        catalog_block=catalog_block,
+        batch_index=0,
+        total_batches=1,
+        allowed_paths=["", "items[]"],
+    )["user"]
+    assert catalog_block in without_guide
