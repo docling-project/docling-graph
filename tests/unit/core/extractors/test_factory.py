@@ -32,7 +32,7 @@ def test_create_llm_many_to_one(mock_strategy, mock_backend):
     mock_strategy.assert_called_once()
 
 
-@patch("docling_graph.core.extractors.factory.VlmBackend")
+@patch("docling_graph.core.extractors.backends.vlm_backend.VlmBackend")
 @patch("docling_graph.core.extractors.factory.ManyToOneStrategy")
 def test_create_vlm_many_to_one(mock_strategy, mock_backend):
     """Test creating VLM backend with many-to-one strategy."""
@@ -126,3 +126,28 @@ def test_unknown_processing_mode():
             backend_name="llm",
             llm_client=mock_client,
         )
+
+
+def test_vlm_backend_without_local_models_gives_an_actionable_error():
+    """The VLM backend is imported on demand; a missing torch stack is explained."""
+    import sys
+
+    from docling_graph.exceptions import ConfigurationError
+
+    with patch.dict(sys.modules, {"docling_graph.core.extractors.backends.vlm_backend": None}):
+        with pytest.raises(ConfigurationError, match="VLM backend needs local docling models"):
+            ExtractorFactory.create_extractor(
+                processing_mode="many-to-one", backend_name="vlm", model_name="docling-vlm"
+            )
+
+
+@pytest.mark.timeout(180)
+def test_importing_the_factory_does_not_import_the_vlm_backend():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, docling_graph.core.extractors.factory;"
+        "sys.exit(int('docling_graph.core.extractors.backends.vlm_backend' in sys.modules))"
+    )
+    assert subprocess.run([sys.executable, "-c", code], check=False, timeout=120).returncode == 0

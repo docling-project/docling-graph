@@ -4,10 +4,10 @@ Factory for creating extractors based on configuration.
 
 from typing import Any, Literal, cast
 
+from ...exceptions import ConfigurationError
 from ...logging_utils import get_component_logger
 from ...protocols import Backend, LLMClientProtocol
 from .backends.llm_backend import LlmBackend
-from .backends.vlm_backend import VlmBackend
 from .extractor_base import BaseExtractor
 from .strategies.many_to_one import ManyToOneStrategy
 from .strategies.one_to_one import OneToOneStrategy
@@ -60,6 +60,16 @@ class ExtractorFactory:
         if backend_name == "vlm":
             if not model_name:
                 raise ValueError("VLM requires model_name parameter")
+            # Imported on demand: the VLM backend needs torch and the full docling
+            # model stack, which a conversion-free install does not have.
+            try:
+                from .backends.vlm_backend import VlmBackend
+            except ImportError as e:
+                raise ConfigurationError(
+                    "The VLM backend needs local docling models, which are not installed.",
+                    details={"install_command": 'pip install "docling-graph[vlm]"'},
+                    cause=e,
+                ) from e
             backend_obj = VlmBackend(model_name=model_name)
         elif backend_name == "llm":
             if not llm_client:

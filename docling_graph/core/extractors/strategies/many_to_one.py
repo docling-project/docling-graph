@@ -13,7 +13,7 @@ from typing import Any, Tuple, Type, cast
 from docling_core.types.doc import DoclingDocument
 from pydantic import BaseModel
 
-from ....exceptions import ExtractionError
+from ....exceptions import ConfigurationError, ExtractionError
 from ....logging_utils import get_component_logger
 from ....protocols import (
     Backend,
@@ -123,7 +123,7 @@ class ManyToOneStrategy(BaseExtractor):
                     f"Backend '{backend_class}' does not implement a recognized extraction protocol"
                 )
 
-        except ExtractionError:
+        except (ExtractionError, ConfigurationError):
             # Conversion/extraction failures carry a precise cause (auth,
             # timeout, HTTP status, ...) — let the pipeline surface it instead
             # of laundering it into an empty result.
@@ -205,7 +205,7 @@ class ManyToOneStrategy(BaseExtractor):
                 template,
                 conversion_runtime_seconds=conversion_runtime_seconds,
             )
-        except ExtractionError:
+        except (ExtractionError, ConfigurationError):
             # Conversion failures (docling-serve auth/timeout/HTTP errors,
             # parse failures) carry a precise cause — let them propagate.
             raise

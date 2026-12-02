@@ -7,10 +7,20 @@
 Install the latest release from PyPI:
 
 ```bash
-pip install docling-graph
+pip install "docling-graph[docling]"
 ```
 
-This installs the core package with LiteLLM (for remote and local LLM backends). No extra steps are required for LLM-based extraction. The VLM backend (local NuExtract models, requires PyTorch) needs the `vlm` extra: `pip install "docling-graph[vlm]"`.
+This installs the package with LiteLLM (for remote and local LLM backends) and the full Docling stack, so PDFs, images and Office documents are converted on your machine.
+
+#### Choosing what to install
+
+| Install | Use it when | Converts locally |
+|---|---|---|
+| `pip install docling-graph` | Inputs are already converted (DoclingDocument JSON, DocLang, Markdown, plain text), or conversion runs on a remote docling-serve (`docling_serve_url`) | Markdown and plain text only |
+| `pip install "docling-graph[docling]"` | You pass PDFs, images or Office documents and convert them locally | Everything Docling supports |
+| `pip install "docling-graph[vlm]"` | You use the VLM backend (local NuExtract models) | Everything, plus VLM extraction |
+
+The base install depends on `docling-slim` and does not pull PyTorch or the Docling layout, OCR and table models (about 0.6 GB instead of several GB). Passing a PDF or image to a base install stops with a message naming the extra to add; nothing is downloaded behind your back.
 
 **Verify installation:**
 
@@ -82,8 +92,8 @@ uv run python -c "import docling_graph; print(docling_graph.__version__)"
 For users who want to get started quickly without GPU:
 
 ```bash
-# Install from PyPI
-pip install docling-graph
+# Install from PyPI (with local document conversion)
+pip install "docling-graph[docling]"
 
 # Set API key
 export OPENAI_API_KEY="your-key-here"

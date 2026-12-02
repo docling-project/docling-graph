@@ -31,13 +31,18 @@ authors = [
 ]
 requires-python = ">=3.10,<4.0"
 dependencies = [
-    # DocLang input/export + serializer surface requires docling>=2.100 /
-    # docling-core>=2.86. The docling.service_client SDK used for remote
-    # docling-serve conversion needs >=2.104 (aligned convert(source=) API;
-    # all imported exceptions exist since 2.102); floor set at 2.105.0,
-    # whose service-client surface is identical to the locked version and
-    # carries the multipart nested-options encoding fix (#3672).
-    "docling>=2.105.0,<3.0.0",
+    # docling-slim is the same `docling` package without the local model stack
+    # (torch, layout/OCR/table models): enough to read already-converted
+    # documents (DoclingDocument JSON, DocLang), parse model-free formats
+    # (Markdown) and convert remotely through docling-serve. PDF/image
+    # conversion on this machine needs the `docling` extra below.
+    #   convert-core    -> docling.document_converter
+    #   format-markdown -> Markdown / plain-text inputs
+    #   service-client  -> docling.service_client (docling-serve SDK)
+    # Floor 2.105.0: DocLang surface needs >=2.100, the service-client SDK's
+    # aligned convert(source=) API needs >=2.104, and 2.105.0 carries the
+    # multipart nested-options encoding fix (#3672).
+    "docling-slim[convert-core, format-markdown, service-client]>=2.105.0,<3.0.0",
     "docling-core[chunking, chunking-openai]>=2.86.0,<3.0.0",
     "pydantic>=2.0.0,<3.0.0",
     "networkx>=3.0.0,<4.0.0",
@@ -62,6 +67,11 @@ changelog = "https://github.com/docling-project/docling-graph/blob/main/CHANGELO
 docling-graph = "docling_graph.cli.main:main"
 
 [project.optional-dependencies]
+# Local document conversion (PDF, images, Office formats): the full docling
+# distribution with its layout, OCR and table models.
+docling = [
+    "docling>=2.105.0,<3.0.0",
+]
 vlm = [
     "docling[vlm]>=2.105.0,<3.0.0",
 ]
@@ -121,6 +131,9 @@ dev = [
 
 # Test stack and utilities
 test = [
+    # The suite exercises local conversion, so it needs the full docling stack
+    # (the `docling` extra of this package).
+    "docling>=2.105.0,<3.0.0",
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
     "pytest-mock>=3.11.0",

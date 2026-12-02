@@ -3,7 +3,9 @@ Shared document processing utilities.
 """
 
 import gc
+import importlib.util
 import logging
+from pathlib import Path
 from typing import Any, List, Literal, Optional, cast, overload
 
 from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
@@ -13,10 +15,9 @@ from docling.datamodel.pipeline_options import (
     VlmPipelineOptions,
 )
 from docling.document_converter import DocumentConverter, ImageFormatOption, PdfFormatOption
-from docling.pipeline.vlm_pipeline import VlmPipeline
 from docling_core.types.doc import DoclingDocument
 
-from ...exceptions import ExtractionError
+from ...exceptions import ConfigurationError, ExtractionError
 from ...logging_utils import get_component_logger
 from ..provenance.models import dclg_location_from_bbox, text_hash as _chunk_text_hash
 from ..utils.doclang_format import (
@@ -29,6 +30,35 @@ from .docling_serve_client import DoclingServeClient
 from .document_chunker import DocumentChunker
 
 logger = get_component_logger("DocumentProcessor", __name__)
+
+# Formats whose local conversion runs layout/OCR/table models. Everything else
+# docling reads (Markdown, HTML, DocLang, ...) is parsed without models.
+_MODEL_BACKED_SUFFIXES = frozenset(
+    {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"}
+)
+_LOCAL_CONVERSION_INSTALL = 'pip install "docling-graph[docling]"'
+
+
+def local_model_conversion_available() -> bool:
+    """True when the full docling model stack (PDF/image conversion) is installed.
+
+    The base install ships ``docling-slim``: enough to read already-converted
+    documents and model-free formats. PDF and image conversion needs the
+    ``docling`` extra (or a remote docling-serve instance).
+    """
+    return all(
+        importlib.util.find_spec(module) is not None for module in ("torch", "docling_ibm_models")
+    )
+
+
+def _missing_local_conversion_error(source: str, cause: Exception | None = None) -> Exception:
+    return ConfigurationError(
+        "Converting this document needs local docling models, which are not installed. "
+        "Install them, convert remotely with docling-serve (docling_serve_url), or pass an "
+        "already-converted document (DoclingDocument JSON, DocLang or Markdown).",
+        details={"source": source, "install_command": _LOCAL_CONVERSION_INSTALL},
+        cause=cause,
+    )
 
 
 def _chunk_doc_item_refs(chunk_obj: Any) -> list[str]:
@@ -182,8 +212,10 @@ class DocumentProcessor:
 
         # Remote conversion via docling-serve: no local converter (and none of
         # its model stack) is created; the server does the conversion.
+        # The local converter is built on first use: inputs that arrive already
+        # converted never need it, and neither does remote conversion.
         self.serve_client: DoclingServeClient | None = None
-        self.converter: DocumentConverter | None = None
+        self._converter: DocumentConverter | None = None
         if docling_serve_config and docling_serve_config.get("base_url"):
             self.serve_client = DoclingServeClient(
                 base_url=str(docling_serve_config["base_url"]),
@@ -196,9 +228,28 @@ class DocumentProcessor:
                 "Initialized with remote docling-serve conversion (%s)",
                 self.serve_client.base_url,
             )
-        elif docling_config == "vision":
+
+    @property
+    def converter(self) -> DocumentConverter | None:
+        """The local docling converter, built on first access (None when remote)."""
+        if self._converter is None and self.serve_client is None:
+            self._converter = self._build_converter()
+        return self._converter
+
+    @converter.setter
+    def converter(self, value: DocumentConverter | None) -> None:
+        self._converter = value
+
+    @converter.deleter
+    def converter(self) -> None:
+        self._converter = None
+
+    def _build_converter(self) -> DocumentConverter:
+        if self.docling_config == "vision":
             # VLM Pipeline - Best for complex layouts and images
-            self.converter = DocumentConverter(
+            from docling.pipeline.vlm_pipeline import VlmPipeline
+
+            converter = DocumentConverter(
                 format_options={
                     InputFormat.PDF: PdfFormatOption(
                         pipeline_cls=VlmPipeline,
@@ -209,25 +260,27 @@ class DocumentProcessor:
                 }
             )
             logger.info("Initialized with Vision pipeline")
-        else:
-            # Default Pipeline - Most accurate with OCR for standard documents
-            pipeline_options = PdfPipelineOptions()
-            pipeline_options.do_ocr = True
-            pipeline_options.do_table_structure = True
-            # Note: do_cell_matching attribute removed in docling v2.60.0+
-            # pipeline_options.table_structure_options.do_cell_matching = True
-            pipeline_options.ocr_options.lang = ["en", "fr"]
-            pipeline_options.accelerator_options = AcceleratorOptions(
-                num_threads=4, device=AcceleratorDevice.AUTO
-            )
+            return converter
 
-            self.converter = DocumentConverter(
-                format_options={
-                    InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options),
-                    InputFormat.IMAGE: ImageFormatOption(),
-                }
-            )
-            logger.info("Initialized with Classic OCR pipeline (English, French)")
+        # Default Pipeline - Most accurate with OCR for standard documents
+        pipeline_options = PdfPipelineOptions()
+        pipeline_options.do_ocr = True
+        pipeline_options.do_table_structure = True
+        # Note: do_cell_matching attribute removed in docling v2.60.0+
+        # pipeline_options.table_structure_options.do_cell_matching = True
+        pipeline_options.ocr_options.lang = ["en", "fr"]
+        pipeline_options.accelerator_options = AcceleratorOptions(
+            num_threads=4, device=AcceleratorDevice.AUTO
+        )
+
+        converter = DocumentConverter(
+            format_options={
+                InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options),
+                InputFormat.IMAGE: ImageFormatOption(),
+            }
+        )
+        logger.info("Initialized with Classic OCR pipeline (English, French)")
+        return converter
 
     def _build_chunker(self, llm_input_format: str) -> "DocumentChunker | None":
         """Build the chunker with format-appropriate serializer/tokenizer defaults."""
@@ -292,9 +345,19 @@ class DocumentProcessor:
             # Remote conversion; the client raises ExtractionError with context.
             document = self.serve_client.convert_to_docling_doc(source)
         else:
-            assert self.converter is not None  # exactly one conversion path is configured
+            needs_models = Path(str(source).split("?", 1)[0]).suffix.lower() in (
+                _MODEL_BACKED_SUFFIXES
+            )
+            if needs_models and not local_model_conversion_available():
+                raise _missing_local_conversion_error(source)
             try:
-                result = self.converter.convert(source)
+                converter = self.converter
+                assert converter is not None  # exactly one conversion path is configured
+                result = converter.convert(source)
+            except ImportError as e:
+                # A model-backed format reached through an unexpected suffix (or
+                # an optional format backend that is not installed).
+                raise _missing_local_conversion_error(source, cause=e) from e
             except Exception as e:
                 raise ExtractionError(
                     f"Conversion failed in Docling: {e}",
@@ -622,8 +685,7 @@ class DocumentProcessor:
             if serve_client is not None:
                 serve_client.close()
                 self.serve_client = None
-            if hasattr(self, "converter"):
-                del self.converter
+            self._converter = None
             if collect:
                 gc.collect()
             logger.info("Cleaned up resources")
