@@ -28,6 +28,9 @@ from __future__ import annotations
 import builtins
 import keyword
 import re
+import unicodedata
+
+from pydantic import BaseModel
 
 from .spec import SCALAR_TYPES
 
@@ -191,12 +194,28 @@ TEMPLATE_RESERVED_NAMES: frozenset[str] = frozenset(
 """Module-level names in generated templates that class names must not shadow."""
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_NON_ALNUM = re.compile(r"[^A-Za-z0-9]+")
+# Unicode-aware: anything that is not a letter or digit in ANY script separates
+# words. An ASCII-only class cut "Numéro" into "Num" + "ro" and erased
+# non-Latin names entirely (every CJK field became "field", "field_2", ...).
+_NON_ALNUM = re.compile(r"[\W_]+")
+
+_PYDANTIC_MODEL_ATTRS: frozenset[str] = frozenset(dir(BaseModel))
+"""Attributes of ``pydantic.BaseModel`` (``model_config``, ``model_fields``,
+``copy``, ``json``, ...). A field with one of these names shadows the
+attribute — ``model_config`` even fails class creation."""
+
+
+def _fold_latin_diacritics(name: str) -> str:
+    """``Numéro`` -> ``Numero``: accents never belong in an identifier."""
+    decomposed = unicodedata.normalize("NFKD", name)
+    return unicodedata.normalize(
+        "NFC", "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    )
 
 
 def _split_words(name: str) -> list[str]:
     """Split camelCase / PascalCase / kebab-case / snake_case / spaces into words."""
-    chunks = [chunk for chunk in _NON_ALNUM.split(name) if chunk]
+    chunks = [chunk for chunk in _NON_ALNUM.split(_fold_latin_diacritics(name)) if chunk]
     words: list[str] = []
     for chunk in chunks:
         words.extend(w for w in _CAMEL_BOUNDARY.split(chunk) if w)
@@ -321,8 +340,11 @@ def sanitize_field_name(name: str) -> str:
         keyword.iskeyword(snake)
         or snake in _BUILTIN_NAMES
         or snake in RESERVED_TEMPLATE_FIELD_NAMES
+        or snake in _PYDANTIC_MODEL_ATTRS
     ):
         return f"{snake}_field"
+    if not snake.isidentifier():
+        return "field"
     return snake
 
 
@@ -349,4 +371,6 @@ def sanitize_class_name(name: str) -> str:
         or pascal.lower() in SCALAR_TYPES
     ):
         return f"{pascal}Model"
+    if not pascal.isidentifier():
+        return "Model"
     return pascal
