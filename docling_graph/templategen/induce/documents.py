@@ -89,6 +89,7 @@ from .merge import (
     merge_documents,
 )
 from .prompts import (
+    KnownClass,
     PromptDict,
     get_class_inventory_prompt,
     get_fields_prompt,
@@ -503,6 +504,12 @@ class DocumentStats(BaseModel):
     digit_honesty_renames: list[str] = Field(default_factory=list)
     cardinality_bounds_dropped: list[str] = Field(default_factory=list)
     edges_dropped: list[str] = Field(default_factory=list)
+    enum_members_dropped_by_gate: int = 0
+    """Proposed enum members that do not occur in the document text."""
+    quotes_dropped_by_gate: int = 0
+    """Class evidence quotes that are not verbatim substrings of the text."""
+    pass2_classes_reasked: list[str] = Field(default_factory=list)
+    """Classes the fields pass skipped and that were asked for again."""
     retries: int = 0
     pass2_splits: int = 0
     """Times a pass-2 class batch was halved because its output kept hitting
@@ -603,14 +610,31 @@ def _call_llm_pass(
     schema_json = json.dumps(schema)
     first_invalid: Any = _UNSET
     last_error: Exception | None = None
+    feedback = ""
     for attempt in range(2):
         if attempt:
             stats.retries += 1
+        attempt_prompt = dict(prompt)
+        if feedback:
+            # Resending the identical prompt mostly reproduces the failure;
+            # saying what was wrong gives the retry something to act on.
+            attempt_prompt["user"] = f"{attempt_prompt.get('user', '')}\n\n{feedback}"
         try:
-            payload = llm_call_fn(prompt=dict(prompt), schema_json=schema_json, context=context)
+            payload = llm_call_fn(prompt=attempt_prompt, schema_json=schema_json, context=context)
         except Exception as e:  # llm_call_fn is injected; anything can surface
             last_error = e
             logger.warning("Induction pass %s failed (attempt %d): %s", context, attempt + 1, e)
+            feedback = (
+                "Your previous answer could not be used"
+                + (
+                    " because it was cut off before the JSON was complete: answer more "
+                    "concisely (fewer and shorter entries)"
+                    if _truncation_in_chain(e)
+                    else " because it was not valid JSON"
+                )
+                + f". Answer again with ONE complete JSON object whose '{payload_key}' "
+                "value is a list."
+            )
             continue
         if isinstance(payload, dict) and isinstance(payload.get(payload_key), list):
             return cast("dict[str, Any]", payload)
@@ -621,6 +645,10 @@ def _call_llm_pass(
                 details={"context": context},
             )
         first_invalid = payload
+        feedback = (
+            f"Your previous answer had no '{payload_key}' list at the top level. Answer "
+            f'again with ONE JSON object of the form {{"{payload_key}": [...]}}.'
+        )
         logger.warning(
             "Induction pass %s returned an invalid payload (attempt %d): no '%s' list",
             context,
@@ -708,12 +736,30 @@ def _parse_pass1(
             is_root=bool(entry.get("is_root")),
             what_it_is=str(entry.get("what_it_is") or "").strip(),
             confusable_with=str(entry.get("confusable_with") or "").strip(),
-            evidence_quotes=_str_items(entry.get("evidence_quotes"), cap=3),
+            evidence_quotes=_gated_quotes(entry.get("evidence_quotes"), prepared, stats),
         )
         _gate_identity(entry.get("identity_candidate"), candidate, prepared, stats)
         _gate_cardinality(entry.get("documented_max_count"), candidate, stats)
         kept.append(candidate)
     return kept
+
+
+def _gated_quotes(raw: Any, prepared: PreparedDoc, stats: DocumentStats) -> list[str]:
+    """Class evidence quotes that really occur in the document.
+
+    The cardinality gate trusts these quotes ("the 3 coverage tiers"), so a
+    paraphrased or invented one must not get that far.
+    """
+    proposed = _str_items(raw, cap=3)
+    surviving = _verbatim_filter(proposed, prepared.markdown)
+    stats.quotes_dropped_by_gate += len(proposed) - len(surviving)
+    return surviving
+
+
+def _document_mentions(value: str, folded_text: str) -> bool:
+    """Case- and whitespace-insensitive containment of ``value`` in the text."""
+    needle = _normalize_ws(value).casefold()
+    return bool(needle) and needle in folded_text
 
 
 def _gate_identity(
@@ -829,7 +875,9 @@ def _apply_pass2_field(
             if _normalize_ws(example) not in seen:
                 merged.append(example)
         target.examples = merged[:MAX_FIELD_EXAMPLES]
-        if not target.description:
+        # Pass 1 stores WHY the field is the identity ("names each instance");
+        # pass 2 says where it is printed, which is what extraction needs.
+        if description and (not target.description or target.role == "identity"):
             target.description = description
         if target.role == "identity":
             # An identity is retyped only when its own examples fit the type:
@@ -841,16 +889,22 @@ def _apply_pass2_field(
             target.type = target.type if scalar == "enum" else scalar
         return
 
-    enum_members = _str_items(raw_field.get("enum_members"))
+    proposed_members = _str_items(raw_field.get("enum_members"))
+    folded_text = _normalize_ws(prepared.markdown).casefold()
+    # A member the document never prints is the model's world knowledge, not
+    # this document's vocabulary; it would become a valid-looking option.
+    enum_members = [m for m in proposed_members if _document_mentions(m, folded_text)]
+    stats.enum_members_dropped_by_gate += len(proposed_members) - len(enum_members)
     synonyms: dict[str, list[str]] = {}
     raw_synonyms = raw_field.get("enum_synonyms")
     for pair in raw_synonyms if isinstance(raw_synonyms, list) else []:
         if isinstance(pair, dict):
             member = str(pair.get("member") or "").strip()
             phrases = _str_items(pair.get("phrases"))
-            if member and phrases:
+            if member in enum_members and phrases:
                 synonyms.setdefault(member, []).extend(phrases)
-    is_enum = scalar == "enum" or bool(enum_members)
+    # An enum whose members all failed the gate is just a string field.
+    is_enum = bool(enum_members) or (scalar == "enum" and not proposed_members)
     field = FieldCandidate(
         name=name,
         type="str" if is_enum else scalar,
@@ -888,6 +942,7 @@ def _apply_pass3(
         is_list = bool(raw_edge.get("is_list"))
         reference = raw_edge.get("target_described_fully_here") is False
         label = str(raw_edge.get("label") or "").strip() or None
+        description = str(raw_edge.get("description") or "").strip()
 
         existing = next((f for f in source.fields if canonical_key(f.name) == fkey), None)
         if existing is not None:
@@ -901,6 +956,7 @@ def _apply_pass3(
             existing.edge_label = label
             existing.reference = reference
             existing.is_list = existing.is_list or is_list
+            existing.description = description or existing.description
             existing.examples = []
             existing.enum_name = None
             existing.enum_members = []
@@ -912,6 +968,7 @@ def _apply_pass3(
                 name=field_name,
                 type=target.name,
                 is_list=is_list,
+                description=description,
                 role="edge",
                 edge_label=label,
                 reference=reference,
@@ -940,6 +997,7 @@ def _run_pass2(
     *,
     batch_size: int,
     workers: int,
+    known_fields: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     """Pass 2 coordinator: bounded concurrency, truncation splits, ordered apply.
 
@@ -968,6 +1026,7 @@ def _run_pass2(
                     prepared.markdown,
                     doc_name=prepared.name,
                     classes=[(cls.name, cls.what_it_is) for cls in batch],
+                    known_fields=known_fields,
                 ),
                 fields_schema(),
                 f"templategen_pass2_fields:{prepared.name}:batch{'_'.join(map(str, key))}",
@@ -1019,10 +1078,38 @@ def _run_pass2(
                         for sub_key, sub_batch in split(key, batch, e):
                             futures[pool.submit(call, sub_key, sub_batch)] = (sub_key, sub_batch)
 
-    stats.retries += retries
-    stats.pass2_splits += splits
     for key in sorted(results):
         _apply_pass2(results[key], classes_by_key, prepared, stats)
+
+    # Completeness: a response that silently skips some of the requested
+    # classes (the usual shape of a salvaged, truncated answer) used to leave
+    # them with no fields at all. Ask once more, for the skipped ones only.
+    answered = {
+        canonical_key(str(entry.get("class_name") or ""))
+        for payload in results.values()
+        for entry in payload.get("classes", [])
+        if isinstance(entry, dict) and entry.get("fields")
+    }
+    missing = [cls for cls in classes if canonical_key(cls.name) not in answered]
+    if missing and len(missing) < len(classes):
+        stats.pass2_classes_reasked.extend(cls.name for cls in missing)
+        logger.warning(
+            "Fields pass for %s returned nothing for %d of %d classes (%s); asking again",
+            prepared.name,
+            len(missing),
+            len(classes),
+            ", ".join(cls.name for cls in missing),
+        )
+        for index, batch in enumerate(_batches(missing, batch_size)):
+            try:
+                payload = call((len(work) + index,), batch)
+            except ExtractionError as e:
+                logger.warning("Re-asked fields pass for %s failed: %s", prepared.name, e)
+                continue
+            _apply_pass2(payload, classes_by_key, prepared, stats)
+
+    stats.retries += retries
+    stats.pass2_splits += splits
 
 
 def _induce_document_oneshot(
@@ -1032,6 +1119,7 @@ def _induce_document_oneshot(
     root_name: str | None,
     max_models: int,
     stats: DocumentStats,
+    known_classes: Sequence[KnownClass] | None = None,
 ) -> DocumentCandidates:
     """One LLM call per unit: the full ontology (classes + fields + edges).
 
@@ -1048,6 +1136,9 @@ def _induce_document_oneshot(
             doc_name=prepared.name,
             max_models=max_models,
             root_hint=root_name,
+            known_classes=known_classes,
+            window_index=prepared.window_index,
+            window_count=prepared.window_count,
         ),
         oneshot_schema(),
         f"templategen_oneshot:{prepared.name}",
@@ -1097,6 +1188,7 @@ def _induce_document(
     stats: DocumentStats,
     pass2_batch_size: int = MAX_PASS2_BATCH,
     pass2_workers: int = 1,
+    known_classes: Sequence[KnownClass] | None = None,
 ) -> DocumentCandidates:
     payload = _call_llm_pass(
         llm_call_fn,
@@ -1105,6 +1197,9 @@ def _induce_document(
             doc_name=prepared.name,
             max_models=max_models,
             root_hint=root_name,
+            known_classes=known_classes,
+            window_index=prepared.window_index,
+            window_count=prepared.window_count,
         ),
         class_inventory_schema(),
         f"templategen_pass1_classes:{prepared.name}",
@@ -1125,6 +1220,9 @@ def _induce_document(
         stats,
         batch_size=pass2_batch_size,
         workers=pass2_workers,
+        known_fields={
+            known["name"]: known["fields"] for known in known_classes or [] if known["fields"]
+        },
     )
 
     payload = _call_llm_pass(
@@ -1142,6 +1240,51 @@ def _induce_document(
     _apply_pass3(payload, classes_by_key, stats)
     stats.classes_kept = len(classes)
     return DocumentCandidates(name=prepared.name, classes=classes)
+
+
+_VOCABULARY_FIELDS_PER_CLASS = 12
+
+# With no unit succeeded yet, this many failed units (or all of them, when the
+# run has fewer) are taken as a systemic problem and end the run.
+_SYSTEMIC_FAILURE_UNITS = 3
+
+
+def _extend_vocabulary(
+    known: list[KnownClass], candidates: DocumentCandidates, max_classes: int
+) -> None:
+    """Add a unit's classes and field names to the shared vocabulary (in place).
+
+    First spelling wins: a class or field already listed keeps its name, new
+    fields of a known class are appended (bounded per class), and the class
+    list is bounded by the run's model budget.
+    """
+    by_key = {canonical_key(cls["name"]): cls for cls in known}
+    for candidate in candidates.classes:
+        key = canonical_key(candidate.name)
+        if not key:
+            continue
+        entry = by_key.get(key)
+        if entry is None:
+            if len(known) >= max_classes:
+                continue
+            entry = KnownClass(name=candidate.name, kind=candidate.kind, identity="", fields=[])
+            known.append(entry)
+            by_key[key] = entry
+        seen = {canonical_key(name) for name in entry["fields"]}
+        for field in candidate.fields:
+            if field.role == "identity":
+                entry["identity"] = entry["identity"] or field.name
+                continue
+            if field.role != "property":
+                continue
+            field_key = canonical_key(field.name)
+            if (
+                field_key
+                and field_key not in seen
+                and len(entry["fields"]) < _VOCABULARY_FIELDS_PER_CLASS
+            ):
+                seen.add(field_key)
+                entry["fields"].append(field.name)
 
 
 def _unit_novelty(
@@ -1198,6 +1341,7 @@ def induce_spec_from_documents(
     max_units: int = 0,
     saturation: bool = True,
     strategy: str = "three-pass",
+    share_vocabulary: bool = True,
 ) -> tuple[TemplateSpec, InductionReport]:
     """Induce a validated :class:`TemplateSpec` from example documents.
 
@@ -1262,6 +1406,11 @@ def induce_spec_from_documents(
             are skipped and reported under ``skipped_capped``.
         saturation: Enable the diminishing-returns stop for large corpora
             (only engages above :data:`SATURATION_MIN_UNITS` units).
+        share_vocabulary: Show each unit the class and field names induced
+            from the units before it, so the same concept keeps one name
+            across documents (the merge is by exact name). The first unit
+            runs alone to seed that vocabulary; set False to induce every
+            unit in isolation.
         strategy: ``"one-shot"`` — one LLM call per unit returning the full
             ontology (classes + fields + edges), best for maximum model
             compatibility and minimum spend; ``"three-pass"`` (default) —
@@ -1270,11 +1419,12 @@ def induce_spec_from_documents(
 
     Raises:
         ValueError: ``sources`` is empty, or ``strategy`` is unknown.
-        ExtractionError: No source yielded usable text, or induction failed
-            (a pass failing after its retry, including the no-progress
-            guard) before ANY unit succeeded. Once one unit has succeeded,
-            later unit failures are isolated: the unit is recorded in
-            ``InductionReport.failed_units`` and the run continues.
+        ExtractionError: No source yielded usable text, or the first units
+            (three, or all of them when there are fewer) failed with none
+            succeeding — a pass failing after its retry, including the
+            no-progress guard. Any other unit failure is isolated: the unit
+            is recorded in ``InductionReport.failed_units`` and the run
+            continues.
         TemplateLintError: ``strict=True`` and the draft required repairs.
     """
     if not sources:
@@ -1345,11 +1495,21 @@ def induce_spec_from_documents(
     wave_size = min(max(1, workers), len(processing)) if processing else 1
     pass2_workers = max(1, max(1, workers) // wave_size)
 
+    # Names induced by completed waves, shown to later units so the corpus
+    # converges on ONE vocabulary (see prompts._vocabulary_block).
+    known_classes: list[KnownClass] = []
+
     def induce(unit_index: int) -> DocumentCandidates:
         prepared, _group, stats = units[unit_index]
+        known = list(known_classes) or None
         if strategy == "one-shot":
             return _induce_document_oneshot(
-                prepared, llm_call_fn, root_name=root_name, max_models=max_models, stats=stats
+                prepared,
+                llm_call_fn,
+                root_name=root_name,
+                max_models=max_models,
+                stats=stats,
+                known_classes=known,
             )
         return _induce_document(
             prepared,
@@ -1359,6 +1519,7 @@ def induce_spec_from_documents(
             stats=stats,
             pass2_batch_size=batch_size,
             pass2_workers=pass2_workers,
+            known_classes=known,
         )
 
     # Phase 3: induce in waves of ``wave_size``; between waves, the quiet
@@ -1371,6 +1532,10 @@ def induce_spec_from_documents(
     quiet_streak = 0
     position = 0
 
+    succeeded = False
+    failures_before_success = 0
+    first_failure: DoclingGraphError | None = None
+
     def induce_isolated(unit_index: int) -> DocumentCandidates | DoclingGraphError:
         """One unit's failure must not discard what the other units cost."""
         try:
@@ -1379,7 +1544,11 @@ def induce_spec_from_documents(
             return error
 
     while position < len(processing):
-        wave = processing[position : position + wave_size]
+        # The first unit runs alone: it seeds the vocabulary every later unit
+        # reuses. Without a seed, a first wave of N parallel units would each
+        # invent its own names for the same things.
+        current_wave_size = 1 if share_vocabulary and not known_classes else wave_size
+        wave = processing[position : position + current_wave_size]
         if len(wave) > 1:
             with ThreadPoolExecutor(max_workers=len(wave)) as pool:
                 wave_results = list(pool.map(induce_isolated, wave))
@@ -1387,14 +1556,16 @@ def induce_spec_from_documents(
             wave_results = [induce_isolated(wave[0])]
         for unit_index, outcome in zip(wave, wave_results, strict=True):
             if isinstance(outcome, DoclingGraphError):
-                if not any(result.classes for result in results.values()) and all(
-                    isinstance(other, DoclingGraphError) for other in wave_results
+                failures_before_success += not succeeded
+                if not succeeded and failures_before_success >= min(
+                    _SYSTEMIC_FAILURE_UNITS, len(processing)
                 ):
-                    # Nothing has succeeded yet and this whole wave failed:
+                    # Nothing has succeeded and the first units all failed:
                     # most likely a systemic problem (credentials, endpoint,
-                    # a model that cannot produce the format). Fail fast with
-                    # the real cause instead of burning the remaining units.
-                    raise outcome
+                    # a model that cannot produce the format). Fail with the
+                    # real cause instead of burning the remaining units.
+                    raise first_failure or outcome
+                first_failure = first_failure or outcome
                 name = units[unit_index][0].name
                 failed_units[name] = str(outcome)
                 logger.warning("Induction failed for %s; continuing without it: %s", name, outcome)
@@ -1403,6 +1574,9 @@ def induce_spec_from_documents(
                 results[unit_index] = DocumentCandidates(name=name)
                 continue
             results[unit_index] = outcome
+            succeeded = succeeded or bool(outcome.classes)
+            if share_vocabulary:
+                _extend_vocabulary(known_classes, outcome, max_models)
             new_classes, new_fields = _unit_novelty(outcome, seen_classes, seen_fields)
             quiet = new_classes == 0 and new_fields <= _QUIET_NEW_FIELDS_MAX
             quiet_streak = quiet_streak + 1 if quiet else 0

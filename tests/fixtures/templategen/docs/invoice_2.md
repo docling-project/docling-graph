@@ -15,3 +15,5 @@ Billed to: Delta LLC
 Payment due within 14 days of the invoice date.
 Currency: EUR
 Total: 69.50
+
+Amounts may be settled in EUR or USD.

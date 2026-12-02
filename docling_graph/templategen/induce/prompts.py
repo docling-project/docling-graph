@@ -16,7 +16,7 @@ in the prompt is what lets the deterministic gates downstream stay thin.
 
 from __future__ import annotations
 
-from typing import Sequence, TypedDict
+from typing import Mapping, Sequence, TypedDict
 
 from ..spec import SpecGap
 
@@ -62,8 +62,10 @@ IDENTITY LAWS:
 - Give 2-5 SHORT examples per identity field, copied character-for-character.
 
 FIELD DESCRIPTIONS (1-3 sentences):
-- A LOOK-FOR locator (where the value appears in the document) plus at most ONE
-  normalization rule (date format, casing, code form).
+- Say WHERE the value is printed — the label, heading, table column or position that
+  introduces it — plus at most ONE normalization rule (date format, casing, code form).
+  Write it as a plain statement: "Printed after the 'Invoice No.' label in the header."
+  Never begin with "Look for" and never merely restate the field name.
 - FORBIDDEN: instructions to calculate, compute, sum, convert, round, multiply, or derive
   values; id generation; restating global rules ("omit if absent", "never use N/A",
   "copy digits verbatim") — the extraction prompts enforce those pipeline-wide.
@@ -81,12 +83,13 @@ EDGE LABELS (relationships):
   research: HAS_EXPERIMENT, USES_MATERIAL, HAS_MEASUREMENT, HAS_RESULT, USES_METHOD
 - BANNED labels (too vague): HAS, LINK, RELATED, RELATED_TO, IS, OF.
   A bare noun becomes HAS_<NOUN> ("address" -> HAS_ADDRESS).
+"""
 
-EVIDENCE:
-Every example and quote you output MUST be a verbatim substring of the provided document
-text (whitespace aside). Non-verbatim output is discarded by a deterministic gate.
-Never paraphrase quotes. Text may have been sampled; elided regions are marked
-"[... elided ...]" — never invent content for the gaps.
+EVIDENCE_RULE = """EVIDENCE:
+Every example, enum member and quote you output MUST be a verbatim substring of the
+provided document text (whitespace aside). Non-verbatim output is discarded by a
+deterministic gate. Never paraphrase quotes. Text may have been sampled; elided regions
+are marked "[... elided ...]" — never invent content for the gaps.
 """
 
 
@@ -122,7 +125,7 @@ Per field:
 - name: snake_case. type: one of str, int, float, bool, date, datetime — or "enum:<Name>"
   when the value set is small and closed (a document type, a status, a currency).
 - is_list: true when the document repeats the value for one instance.
-- description: LOOK-FOR locator plus at most ONE normalization rule.
+- description: where the value is printed, plus at most ONE normalization rule.
 - verbatim_examples: 0-5 values copied verbatim from the text.
 - enum_members: the printed member values (only for "enum:<Name>" types); enum_synonyms:
   document phrases that map to a member.
@@ -147,6 +150,8 @@ Per edge:
 - target_described_fully_here: false when this edge only names or links the target and the
   target's full details live at another path (membership lists, cross-references);
   true when this is where the target's details appear.
+- description: one sentence saying which targets belong to one source instance and where
+  the document lists them ("The line items printed in this invoice's item table.").
 - evidence: 1-2 verbatim quotes showing the relationship.
 Only propose edges between classes in the list. One edge per (source, field_name).
 OUTPUT BUDGET (hard): at most 40 edges; never repeat an edge; keep quotes under 15 words.
@@ -166,12 +171,13 @@ Per class:
   field whose value names instances; field "" when the document names no instances.
 - fields: the class's data fields. Per field: name (snake_case), type (str, int, float,
   bool, date, datetime — or "enum:<Name>" for a small closed value set), is_list,
-  description (LOOK-FOR locator + at most ONE normalization rule),
+  description (where the value is printed + at most ONE normalization rule),
   verbatim_examples (0-3 values copied verbatim), enum_members ([] unless enum type).
   Do NOT list relationship fields here.
 - edges: the class's relationships. Per edge: field_name (snake_case), target (a class
   name from this same answer), label (ALL_CAPS verb phrase, "" if unsure), is_list,
   target_described_fully_here (false when the target's details live elsewhere),
+  description (one sentence: which targets belong to one source instance),
   evidence (0-1 short verbatim quote).
 OUTPUT BUDGET (hard): at most 12 fields and 6 edges per class, one short sentence per
 description, every example under 12 words. List each class exactly once, each field name
@@ -188,10 +194,12 @@ Return JSON with exactly this shape:
    "documented_max_count": 0,
    "evidence_quotes": ["Invoice No. INV-2024-0113"],
    "fields": [{"name": "total_amount", "type": "float", "is_list": false,
-               "description": "LOOK FOR the Total line.", "verbatim_examples": ["138.90"],
+               "description": "Printed after the 'Total' label under the item table.",
+               "verbatim_examples": ["138.90"],
                "enum_members": []}],
    "edges": [{"field_name": "issued_by", "target": "Party", "label": "ISSUED_BY",
               "is_list": false, "target_described_fully_here": true,
+              "description": "The company named after 'Issued by' in the header.",
               "evidence": ["Issued by: Acme GmbH"]}]}
 ]}"""
 
@@ -205,10 +213,12 @@ classes, fields, or relationships; output for anything not in the gap list is di
 Per fill entry:
 - missing_docstring: set "docstring" (one IS sentence, <= 240 chars, plus the dominant
   IS-NOT discriminator when useful). Leave "description" empty and "examples" [].
-- missing_description: set "description" (LOOK-FOR locator + at most ONE normalization
-  rule). Leave "docstring" empty and "examples" [].
-- missing_examples / missing_identity: set "examples" to 2-5 short, plausible values in
-  the exact printed form such documents use. Leave "docstring" and "description" empty.
+- missing_description: set "description" (where the value is printed + at most ONE
+  normalization rule). Leave "docstring" empty and "examples" [].
+- missing_examples / missing_identity: no document is provided here, so set "examples" to
+  2-5 short values that ILLUSTRATE THE PRINTED FORMAT such documents use (code pattern,
+  date layout, casing). They are format hints, not facts. Leave "docstring" and
+  "description" empty.
 - Other gap kinds cannot be filled here; skip them.
 """
 
@@ -224,8 +234,58 @@ _DOC_BLOCK = (
 _JSON_ONLY = "Return ONLY a JSON object matching the enforced schema."
 
 
-def _system(instructions: str) -> str:
-    return f"{CONDENSED_RULEBOOK}\n{instructions}\nImportant: Your response MUST be valid JSON."
+def _system(instructions: str, *, evidence: bool = True) -> str:
+    """Rulebook + task. ``evidence=False`` drops the verbatim-evidence rule for
+    tasks that are shown no document (gap-fill), where it cannot be obeyed."""
+    rulebook = f"{CONDENSED_RULEBOOK}\n{EVIDENCE_RULE}" if evidence else CONDENSED_RULEBOOK
+    return f"{rulebook}\n{instructions}\nImportant: Your response MUST be valid JSON."
+
+
+class KnownClass(TypedDict):
+    """A class already induced from other documents of the same corpus."""
+
+    name: str
+    kind: str
+    identity: str
+    fields: list[str]
+
+
+def _vocabulary_block(known: Sequence[KnownClass] | None) -> str:
+    """Names already in use, so this document's answer extends ONE schema.
+
+    Each document is otherwise analysed in isolation and names the same things
+    differently (``Supplier`` / ``Vendor``, ``invoice_number`` /
+    ``invoice_no``); the merge is by exact name, so every variant survives as
+    a duplicate class or a second identity field.
+    """
+    if not known:
+        return ""
+    lines = []
+    for cls in known:
+        identity = f"; identity: {cls['identity']}" if cls["identity"] else ""
+        fields = f" fields: {', '.join(cls['fields'])}" if cls["fields"] else ""
+        lines.append(f"- {cls['name']} ({cls['kind']}{identity}){fields}")
+    return (
+        "=== SCHEMA SO FAR (induced from other documents of this corpus) ===\n"
+        + "\n".join(lines)
+        + "\n=== END SCHEMA SO FAR ===\n"
+        "When this document shows a concept or a datum listed above, REUSE its exact class "
+        "name, identity field name and field names. Add a new class or field only for "
+        "something that is not listed. Do not output listed items this document does not "
+        "show.\n\n"
+    )
+
+
+def _excerpt_note(window_index: int | None, window_count: int | None) -> str:
+    """Tell the model when the text is one slice of a longer document."""
+    if window_index is None or not window_count or window_count <= 1:
+        return ""
+    return (
+        f"NOTE: this text is part {window_index + 1} of {window_count} of one longer "
+        "document. The root class is still the WHOLE document — do not name it after a "
+        "section heading of this part, and do not treat this part's first lines as the "
+        "document's title.\n"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -239,6 +299,9 @@ def get_oneshot_prompt(
     doc_name: str,
     max_models: int,
     root_hint: str | None = None,
+    known_classes: Sequence[KnownClass] | None = None,
+    window_index: int | None = None,
+    window_count: int | None = None,
 ) -> PromptDict:
     """One-shot prompt: the complete ontology (classes + fields + edges) in one call.
 
@@ -256,6 +319,8 @@ def get_oneshot_prompt(
     )
     user = (
         _DOC_BLOCK.format(doc_name=doc_name, document_text=document_text)
+        + _vocabulary_block(known_classes)
+        + _excerpt_note(window_index, window_count)
         + hint
         + f"Design the full ontology (at most {max_models} classes) for this document.\n\n"
         + _ONESHOT_SHAPE
@@ -272,6 +337,9 @@ def get_class_inventory_prompt(
     doc_name: str,
     max_models: int,
     root_hint: str | None = None,
+    known_classes: Sequence[KnownClass] | None = None,
+    window_index: int | None = None,
+    window_count: int | None = None,
 ) -> PromptDict:
     """Pass 1 prompt: inventory candidate classes for one document."""
     hint = (
@@ -281,6 +349,8 @@ def get_class_inventory_prompt(
     )
     user = (
         _DOC_BLOCK.format(doc_name=doc_name, document_text=document_text)
+        + _vocabulary_block(known_classes)
+        + _excerpt_note(window_index, window_count)
         + hint
         + f"Inventory at most {max_models} classes for this document. {_JSON_ONLY}"
     )
@@ -295,6 +365,7 @@ def get_fields_prompt(
     *,
     doc_name: str,
     classes: Sequence[tuple[str, str]],
+    known_fields: Mapping[str, Sequence[str]] | None = None,
 ) -> PromptDict:
     """Pass 2 prompt: propose fields for a batch of accepted classes.
 
@@ -302,14 +373,30 @@ def get_fields_prompt(
         document_text: The (possibly sampled) document text.
         doc_name: Display name of the source document.
         classes: ``(class_name, what_it_is)`` pairs for this batch (<=6).
+        known_fields: Field names other documents already use per class
+            name; shown so the same datum keeps the same name.
     """
-    class_lines = "\n".join(
-        f"- {name}: {what_it_is}" if what_it_is else f"- {name}" for name, what_it_is in classes
+    known_fields = known_fields or {}
+
+    def line(name: str, what_it_is: str) -> str:
+        text = f"- {name}: {what_it_is}" if what_it_is else f"- {name}"
+        known = known_fields.get(name)
+        if known:
+            text += f" [fields other documents use: {', '.join(known)}]"
+        return text
+
+    class_lines = "\n".join(line(name, what_it_is) for name, what_it_is in classes)
+    reuse = (
+        "Where a class lists fields other documents use, REUSE that exact field name when "
+        "this document shows the same datum; add a new name only for a new datum, and do "
+        "not output a listed field this document does not show.\n"
+        if any(known_fields.get(name) for name, _ in classes)
+        else ""
     )
     user = (
         _DOC_BLOCK.format(doc_name=doc_name, document_text=document_text)
         + "Propose fields for exactly these classes:\n"
-        + f"{class_lines}\n\n{_JSON_ONLY}"
+        + f"{class_lines}\n{reuse}\n{_JSON_ONLY}"
     )
     return {"system": _system(_PASS2_INSTRUCTIONS), "user": user}
 
@@ -344,4 +431,4 @@ def get_gapfill_prompt(spec_summary: str, gaps: Sequence[SpecGap]) -> PromptDict
         "Declared gaps (fill ONLY these):\n"
         f"{gap_lines}\n\n{_JSON_ONLY}"
     )
-    return {"system": _system(_GAPFILL_INSTRUCTIONS), "user": user}
+    return {"system": _system(_GAPFILL_INSTRUCTIONS, evidence=False), "user": user}
