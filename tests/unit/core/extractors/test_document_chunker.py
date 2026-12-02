@@ -2,7 +2,10 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from docling_graph.core.extractors.document_chunker import DocumentChunker
+from docling_graph.core.extractors.document_chunker import (
+    DocumentChunker,
+    MarkdownTableSerializerProvider,
+)
 
 
 @pytest.fixture
@@ -44,10 +47,11 @@ def test_chunker_init_with_tokenizer_name(
     chunker = DocumentChunker(**config)
 
     mock_auto_tokenizer.from_pretrained.assert_called_with("test-model")
-    mock_hybrid_chunker.assert_called_with(
-        tokenizer=mock_wrapper,
-        merge_peers=False,
-    )
+    kwargs = mock_hybrid_chunker.call_args.kwargs
+    assert kwargs["tokenizer"] is mock_wrapper
+    assert kwargs["merge_peers"] is False
+    # Tables stay Markdown tables in chunk text (not "row, col = value." triplets).
+    assert isinstance(kwargs["serializer_provider"], MarkdownTableSerializerProvider)
 
     assert chunker.tokenizer_name == "test-model"
     assert chunker.chunk_max_tokens == 1024
