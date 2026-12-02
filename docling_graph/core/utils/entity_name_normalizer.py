@@ -62,11 +62,24 @@ def normalize_entity_name(raw: str) -> str:
             word = word[:-2]
         elif len(word) >= 2 and word[-2:] == "\u2019s":
             word = word[:-2]
+        # Punctuation hugging a word is typography, not identity: "ACME Inc."
+        # and "ACME Inc", or "Smith," and "Smith", name the same thing.
+        word = word.strip(_WORD_EDGE_PUNCTUATION)
         if word:
             words.append(word)
     if not words:
         return ""
     return "_".join(words).upper()
+
+
+# Punctuation stripped from both ends of each word of a name.
+_WORD_EDGE_PUNCTUATION = ".,;:!?\"'()[]{}"
+
+# One or more separators standing between two digits ("1.5", "2024-001",
+# "3 / 4"): the boundary between two numbers, which must survive.
+_DIGIT_GROUP_SEPARATOR = re.compile(r"(?<=\d)[^\w]+(?=\d)|(?<=\d)_+(?=\d)")
+_DIGIT_GROUP_MARK = "."
+_DIGIT_GROUP_PLACEHOLDER = "\x1f"
 
 
 # Identity fields that use name-style normalization.
@@ -80,12 +93,15 @@ def canonicalize_identity_for_dedup(field_name: str, value: Any) -> str:
     - For other id fields (run_id, batch_id, etc.): casefold, fold generic
       diacritics and keep only letters, digits and marks (in any script) so "Run-1", "run_1",
       "run1" all become "run1" while "北京" and "上海" stay distinct.
+      Separators BETWEEN TWO DIGITS are kept as one canonical mark, because
+      there they delimit numbers: "1.5" is not "15", "1.10" is not "11.0", and
+      "2024-001", "2024/001", "2024 001" all become "2024.001".
     """
     if value is None:
         return ""
     if field_name in _NAME_DEDUP_FIELDS and isinstance(value, str):
         return normalize_entity_name(value)
-    text = str(value).strip()
+    text = str(value).strip().replace(_DIGIT_GROUP_PLACEHOLDER, " ")
     if not text:
         return ""
     folded = _fold_diacritics(text).casefold()
@@ -93,4 +109,11 @@ def canonicalize_identity_for_dedup(field_name: str, value: Any) -> str:
     # value to "", so distinct Chinese/Cyrillic/Greek ids shared one key.
     # Keep letters, numbers and the marks that survive folding; drop
     # punctuation, symbols and separators.
-    return "".join(ch for ch in folded if unicodedata.category(ch)[0] in "LNM")
+    # A control character stands in for the digit-group mark while filtering,
+    # so punctuation that is merely present in the value is still dropped.
+    marked = _DIGIT_GROUP_SEPARATOR.sub(_DIGIT_GROUP_PLACEHOLDER, folded)
+    return "".join(
+        _DIGIT_GROUP_MARK if ch == _DIGIT_GROUP_PLACEHOLDER else ch
+        for ch in marked
+        if ch == _DIGIT_GROUP_PLACEHOLDER or unicodedata.category(ch)[0] in "LNM"
+    )
