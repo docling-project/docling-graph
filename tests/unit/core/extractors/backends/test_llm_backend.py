@@ -2514,3 +2514,30 @@ class TestPerCallMaxTokens:
 
         assert other["seen"] == {}
         assert backend.last_call_diagnostics == {"truncated": True}
+
+
+class TestProviderFailuresSkipLegacyFallback:
+    """An auth/rate-limit/timeout failure must not be resent in legacy mode."""
+
+    def test_provider_failure_is_not_retried(self, mock_llm_client):
+        mock_llm_client.get_json_response.side_effect = ClientError(
+            "LLM request failed (rate_limit)", details={"error_kind": "rate_limit"}
+        )
+        backend = LlmBackend(llm_client=mock_llm_client, structured_output=True)
+
+        out = backend._call_prompt({"system": "s", "user": "u"}, "{}", "ctx")
+
+        assert out is None
+        assert mock_llm_client.get_json_response.call_count == 1
+
+    def test_structured_output_failure_still_falls_back(self, mock_llm_client):
+        mock_llm_client.get_json_response.side_effect = [
+            ClientError("Structured output request failed"),
+            {"ok": True},
+        ]
+        backend = LlmBackend(llm_client=mock_llm_client, structured_output=True)
+
+        out = backend._call_prompt({"system": "s", "user": "u"}, "{}", "ctx")
+
+        assert out == {"ok": True}
+        assert mock_llm_client.get_json_response.call_count == 2

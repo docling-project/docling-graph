@@ -32,6 +32,39 @@ else:
     _litellm_import_error = None
 
 
+# Provider exception class names (anywhere in the MRO) -> failure kind. These
+# are failures of transport, credentials or capacity; none is fixed by
+# resending the request in a different output mode.
+_PROVIDER_ERROR_KINDS: dict[str, str] = {
+    "AuthenticationError": "authentication",
+    "PermissionDeniedError": "authentication",
+    "RateLimitError": "rate_limit",
+    "APITimeoutError": "timeout",
+    "Timeout": "timeout",
+    "ContextWindowExceededError": "context_window",
+    "NotFoundError": "not_found",
+    "ServiceUnavailableError": "server",
+    "InternalServerError": "server",
+    "BadGatewayError": "server",
+    "APIConnectionError": "connection",
+}
+
+
+def classify_provider_error(error: BaseException) -> str | None:
+    """Kind of a transport/credential/capacity failure, or None for anything else.
+
+    ``None`` covers request-shape problems (bad request, unsupported params),
+    which a caller may reasonably retry in another output mode. The most
+    specific class wins: a timeout is reported as a timeout even though it
+    also derives from the connection error class.
+    """
+    for cls in type(error).__mro__:
+        kind = _PROVIDER_ERROR_KINDS.get(cls.__name__)
+        if kind is not None:
+            return kind
+    return None
+
+
 class LiteLLMClient:
     """LiteLLM client implementation using OpenAI-style calls."""
 
@@ -274,6 +307,21 @@ class LiteLLMClient:
         except Exception as e:
             if isinstance(e, ClientError):
                 raise
+            error_kind = classify_provider_error(e)
+            if error_kind is not None:
+                # Not about the request's shape: switching to prompt-schema mode
+                # and sending it again would fail the same way (and for a
+                # timeout or rate limit, make things worse).
+                raise ClientError(
+                    f"LLM request failed ({error_kind}): {type(e).__name__}",
+                    details={
+                        "model": self.model,
+                        "provider": self._config.provider_id,
+                        "error": str(e),
+                        "error_kind": error_kind,
+                    },
+                    cause=e,
+                ) from e
             if params.get("structured_output", True):
                 self.last_call_diagnostics.update(
                     {

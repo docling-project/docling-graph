@@ -583,8 +583,8 @@ def spec_from_dotted_path(path: str) -> tuple[TemplateSpec, LintReport, type[Bas
             _precheck_module_file(module_path, source_file)
 
     # Lazy: pipeline.stages pulls the extraction stack; keep reverse import-light.
-    from docling_graph.pipeline.stages import TemplateLoadingStage
+    from docling_graph.core.utils.template_loader import load_template_class
 
-    template = TemplateLoadingStage._load_from_string(path)
+    template = load_template_class(path)
     spec, report = spec_from_template(template)
     return spec, report, template

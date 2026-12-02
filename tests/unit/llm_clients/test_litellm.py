@@ -651,3 +651,55 @@ def test_client_records_token_usage_per_call_type(mock_litellm):
     assert snap["truncated_calls"] == 1
     assert snap["failed_calls"] == 1
     assert snap["by_call_type"]["dense_fill"]["prompt_tokens"] == 120
+
+
+def _provider_error(name: str, *bases: type) -> Exception:
+    return type(name, bases or (Exception,), {})("boom")
+
+
+@pytest.mark.parametrize(
+    ("class_name", "kind"),
+    [
+        ("AuthenticationError", "authentication"),
+        ("RateLimitError", "rate_limit"),
+        ("ServiceUnavailableError", "server"),
+        ("ContextWindowExceededError", "context_window"),
+    ],
+)
+@patch("docling_graph.llm_clients.litellm.litellm")
+def test_provider_failures_are_not_reported_as_structured_output_failures(
+    mock_litellm, class_name, kind
+):
+    mock_litellm.get_supported_openai_params.return_value = None
+    mock_litellm.completion.side_effect = _provider_error(class_name)
+    client = LiteLLMClient(model_config=_make_effective_config())
+
+    with pytest.raises(ClientError) as excinfo:
+        client.get_json_response(prompt="Extract", schema_json="{}", structured_output=True)
+
+    assert excinfo.value.details["error_kind"] == kind
+    assert "Structured output" not in str(excinfo.value)
+    assert not client.last_call_diagnostics.get("structured_failed")
+
+
+def test_timeout_is_classified_by_its_most_specific_class():
+    from docling_graph.llm_clients.litellm import classify_provider_error
+
+    connection = type("APIConnectionError", (Exception,), {})
+    timeout = type("APITimeoutError", (connection,), {})
+    assert classify_provider_error(timeout("slow")) == "timeout"
+    assert classify_provider_error(connection("reset")) == "connection"
+    assert classify_provider_error(type("BadRequestError", (Exception,), {})("x")) is None
+    assert classify_provider_error(ValueError("x")) is None
+
+
+@patch("docling_graph.llm_clients.litellm.litellm")
+def test_request_shape_errors_still_count_as_structured_output_failures(mock_litellm):
+    mock_litellm.get_supported_openai_params.return_value = None
+    mock_litellm.completion.side_effect = _provider_error("BadRequestError")
+    client = LiteLLMClient(model_config=_make_effective_config())
+
+    with pytest.raises(ClientError, match="Structured output request failed") as excinfo:
+        client.get_json_response(prompt="Extract", schema_json="{}", structured_output=True)
+
+    assert "error_kind" not in excinfo.value.details

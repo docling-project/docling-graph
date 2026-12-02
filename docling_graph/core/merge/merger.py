@@ -35,6 +35,7 @@ from ..utils.alias_reconciler import (
 )
 from ..utils.graph_cleaner import GraphCleaner, validate_graph_structure
 from ..utils.stats_calculator import calculate_graph_stats
+from ..utils.template_loader import load_template_class
 from .identity import id_fields_by_template, rekey_graph
 from .node_folder import (
     VARIANT_TYPE,
@@ -202,10 +203,7 @@ class GraphMerger:
         if template is None:
             return None
         if isinstance(template, str):
-            # Lazy import: core must not pull the pipeline package at load time.
-            from ...pipeline.stages import TemplateLoadingStage
-
-            return TemplateLoadingStage._load_from_string(template)
+            return load_template_class(template)
         if isinstance(template, type) and issubclass(template, BaseModel):
             return template
         raise ConfigurationError(

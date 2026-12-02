@@ -34,6 +34,16 @@ from ..gleaning import merge_gleaned_direct, run_gleaning_pass_direct
 logger = get_component_logger("LlmBackend", __name__)
 
 
+def _is_provider_failure(error: ClientError) -> bool:
+    """True for transport/credential/capacity failures (``details["error_kind"]``).
+
+    Those are not caused by structured output, so the structured-to-legacy
+    fallback must not resend the request: it would fail identically.
+    """
+    details = getattr(error, "details", None)
+    return isinstance(details, dict) and bool(details.get("error_kind"))
+
+
 class LlmBackend:
     """
     Backend for LLM-based extraction.
@@ -1021,7 +1031,7 @@ class LlmBackend:
                         if isinstance(raw_value, str):
                             structured_primary_attempt_raw = raw_value
             except ClientError as e:
-                if not self.structured_output:
+                if not self.structured_output or _is_provider_failure(e):
                     raise
                 if self.trace_data is not None:
                     self.trace_data.emit(
@@ -1423,7 +1433,7 @@ class LlmBackend:
                         response_schema_name=response_schema_name,
                     )
                 except ClientError as e:
-                    if not self.structured_output:
+                    if not self.structured_output or _is_provider_failure(e):
                         raise
                     if self.trace_data is not None:
                         self.trace_data.emit(

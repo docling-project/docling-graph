@@ -1387,9 +1387,9 @@ def lint_command(
         if import_check:
             spec, report, template_cls = spec_from_dotted_path(template)
         else:
-            from docling_graph.pipeline.stages import TemplateLoadingStage
+            from docling_graph.core.utils.template_loader import load_template_class
 
-            template_cls = TemplateLoadingStage._load_from_string(template)
+            template_cls = load_template_class(template)
             spec, report = spec_from_template(template_cls)
     except TemplateLintError as e:
         rich_print(f"[bold red]Error:[/bold red] {rich_escape(str(e))}")
