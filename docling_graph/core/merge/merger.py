@@ -727,7 +727,8 @@ class GraphMerger:
             logger.info(message)
             self.report.warnings.append(message)
             return
-        node_ids_by_class, display_by_class, groups = propose_alias_candidates(graph, id_fields_map)
+        proposal = propose_alias_candidates(graph, id_fields_map)
+        node_ids_by_class, display_by_class, groups = proposal
         self.report.alias_candidates = self._candidate_stubs(
             graph, id_fields_map, node_ids_by_class, display_by_class, groups
         )
@@ -737,7 +738,7 @@ class GraphMerger:
             decisions_fn = self._build_decisions_fn(node_ids_by_class, groups, confirmed_pairs)
         nodes_before = set(graph.nodes)
         self.report.alias_stats = reconcile_graph_aliases(
-            graph, id_fields_map, llm_call_fn=decisions_fn, context="merge"
+            graph, id_fields_map, llm_call_fn=decisions_fn, context="merge", proposal=proposal
         )
         # Human confirmations the reconciler's own guards vetoed (e.g. sibling
         # co-occurrence) must not disappear silently: an applied merge always

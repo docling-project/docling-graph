@@ -282,3 +282,78 @@ def test_reconcile_merges_non_sibling_alias_and_repoints_all_edges() -> None:
     assert graph["o"][survivor]["label"] == "INCLUT"
     assert graph.has_edge(survivor, "e")
     assert graph[survivor]["e"]["label"] == "AEXCLUSION"
+
+
+# ---------------------------------------------------------------------------
+# containment_groups: indexed implementation must equal the pairwise definition
+# ---------------------------------------------------------------------------
+
+
+def _containment_groups_pairwise(texts: list[str]) -> dict[int, list[int]]:
+    """The original quadratic definition, kept as the behavioural reference."""
+    from docling_graph.core.utils.alias_reconciler import (
+        _MIN_CONTAINMENT_LEN,
+        digit_signature,
+    )
+
+    signatures = [digit_signature(text) for text in texts]
+    result: dict[int, list[int]] = {}
+    for j, superset_text in enumerate(texts):
+        if not superset_text:
+            continue
+        bases = [
+            i
+            for i, base_text in enumerate(texts)
+            if i != j
+            and base_text
+            and len(base_text) >= _MIN_CONTAINMENT_LEN
+            and len(base_text) < len(superset_text)
+            and base_text in superset_text
+            and signatures[i] == signatures[j]
+        ]
+        if len(bases) == 1:
+            result.setdefault(bases[0], []).append(j)
+    return result
+
+
+def test_containment_groups_matches_pairwise_definition_on_random_texts():
+    import random
+
+    from docling_graph.core.utils.alias_reconciler import containment_groups
+
+    rng = random.Random(20261202)
+    words = ["acme", "corp", "attentat", "confort", "plus", "lfp", "20", "5", "vol", "x", ""]
+    for _ in range(300):
+        texts = [
+            "".join(rng.choice(words) for _ in range(rng.randint(0, 4)))
+            for _ in range(rng.randint(0, 25))
+        ]
+        assert containment_groups(texts) == _containment_groups_pairwise(texts), texts
+
+
+def test_containment_groups_edge_cases():
+    from docling_graph.core.utils.alias_reconciler import containment_groups
+
+    # Unique base -> proposed; repeated n-grams in the superset count once.
+    assert containment_groups(["attentat", "attentatetattentat"]) == {0: [1]}
+    # Two identical bases are ambiguous -> nothing proposed.
+    assert containment_groups(["attentat", "attentat", "attentatterrorisme"]) == {}
+    # Bases under the minimum length never participate.
+    assert containment_groups(["abc", "abcdef"]) == {}
+    # Digit signatures must match.
+    assert containment_groups(["lfpbatch", "lfpbatch20"]) == {}
+    assert containment_groups([]) == {}
+
+
+def test_containment_groups_scales_past_pairwise_sizes():
+    import time
+
+    from docling_graph.core.utils.alias_reconciler import containment_groups
+
+    # 40k distinct names: the pairwise scan needed 1.6e9 comparisons here.
+    texts = [f"company{chr(97 + i % 26)}{chr(97 + (i // 26) % 26)}{i}" for i in range(40_000)]
+    texts.append(texts[0] + "holding")
+    started = time.perf_counter()
+    groups = containment_groups(texts)
+    assert time.perf_counter() - started < 5.0
+    assert groups == {0: [40_000]}
