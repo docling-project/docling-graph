@@ -457,3 +457,136 @@ def test_children_identified_by_short_codes_are_linked_through_their_chunk() -> 
     }
     assert stats["recovered_text_anchor"] == 2
     assert stats["dropped"] == 0
+
+
+# ------------------------------------------------------- excerpt assembly
+
+
+def test_adjacent_mentions_are_merged_into_one_excerpt_not_skipped() -> None:
+    """Instances filled together are often listed on adjacent lines."""
+    orch = _orchestrator(lambda **_: None, fill_context_mode="scoped")
+    directory = (
+        "--- CHUNK 9 ---\nDirectory\n"
+        + "filler " * 40
+        + "".join(f"PRJ-{n} is managed by Manager {n}. " for n in range(201, 213))
+    )
+    batch_texts = ["--- CHUNK 1 ---\nProjects PRJ-201 to PRJ-212 are described here.", directory]
+    descriptors = [
+        {"ids": {"code": f"PRJ-{n}"}, "_source_batch_indexes": [0]} for n in range(201, 213)
+    ]
+
+    scoped = orch._build_fill_context("projects[]", descriptors, batch_texts, "x" * 50_000, "")
+
+    for n in range(201, 213):
+        assert f"PRJ-{n} is managed by Manager {n}." in scoped
+    assert scoped.count("[...]") == 0  # one merged excerpt
+
+
+def test_excerpts_end_on_sentence_or_row_boundaries() -> None:
+    from docling_graph.core.extractors.contracts.dense.orchestrator import _snap_to_boundaries
+
+    text = (
+        "Intro sentence one. "
+        + "word " * 30
+        + "PRJ-7 is managed by Ada Lovelace. Next sentence follows here."
+    )
+    position = text.index("PRJ-7")
+    start, end = _snap_to_boundaries(text, position - 20, position + 12)
+    excerpt = text[start:end]
+    assert excerpt.rstrip().endswith("Ada Lovelace.")
+    assert not excerpt.startswith("ord")  # not cut inside a word
+
+    row = "<fcel/>R-1<fcel/>high<nl/><fcel/>R-2<fcel/>PRJ-7<fcel/>Late permit<nl/><fcel/>R-3<fcel/>low<nl/>"
+    position = row.index("PRJ-7")
+    start, end = _snap_to_boundaries(row, position - 3, position + 8)
+    assert row[start:end] == "<fcel/>R-2<fcel/>PRJ-7<fcel/>Late permit<nl/>"
+
+
+def test_fill_prompt_says_excerpts_are_valid_sources() -> None:
+    from docling_graph.core.extractors.contracts.dense.prompts import get_fill_batch_prompt
+
+    prompt = get_fill_batch_prompt(
+        markdown="doc", path=PATH, spec=SPEC, descriptors=_descriptors("a@x")
+    )
+    assert "excerpts from elsewhere in the document" in prompt["system"]
+
+
+# ------------------------------------------------------ minority-gap recheck
+
+
+def test_field_missing_for_one_sibling_is_asked_once_more() -> None:
+    emails = ["a@x.io", "b@x.io", "c@x.io"]
+
+    def behaviour(requested: list[str], _diag: Any) -> Any:
+        if len(requested) == 3:
+            return {
+                "items": [
+                    {"email": e, "first_name": "N", "last_name": None if e == "b@x.io" else "L"}
+                    for e in requested
+                ]
+            }
+        return {
+            "items": [
+                {"email": e, "first_name": "Changed", "last_name": "Found"} for e in requested
+            ]
+        }
+
+    llm = _ScriptedLLM(behaviour)
+    orch = _orchestrator(llm)
+    filled = _fill(orch, emails)
+
+    assert llm.requested == [emails, ["b@x.io"]]
+    assert filled[1]["last_name"] == "Found"
+    # Only the empty field is taken from the second answer.
+    assert filled[1]["first_name"] == "N"
+    assert orch._counters["fill_fields_rechecked"] == 1
+    assert orch._counters["fill_fields_recovered"] == 1
+
+
+def test_field_most_siblings_lack_is_not_rechecked() -> None:
+    emails = ["a@x.io", "b@x.io", "c@x.io"]
+
+    def behaviour(requested: list[str], _diag: Any) -> Any:
+        return {
+            "items": [
+                {"email": e, "first_name": "N", "last_name": "L" if e == "a@x.io" else None}
+                for e in requested
+            ]
+        }
+
+    llm = _ScriptedLLM(behaviour)
+    _fill(_orchestrator(llm), emails)
+    assert llm.requested == [emails]
+
+
+def test_recheck_that_finds_nothing_keeps_the_first_answer() -> None:
+    emails = ["a@x.io", "b@x.io", "c@x.io"]
+
+    def behaviour(requested: list[str], _diag: Any) -> Any:
+        if len(requested) == 3:
+            return {
+                "items": [
+                    {"email": e, "first_name": "N", "last_name": None if e == "c@x.io" else "L"}
+                    for e in requested
+                ]
+            }
+        return None
+
+    llm = _ScriptedLLM(behaviour)
+    orch = _orchestrator(llm, max_pass_retries=0)
+    filled = _fill(orch, emails)
+    assert filled[2]["first_name"] == "N"
+    assert filled[2].get("last_name") is None
+    assert orch._counters.get("fill_instances_unfilled", 0) == 0
+
+
+def test_recheck_reads_only_the_passages_about_the_instance() -> None:
+    orch = _orchestrator(_ScriptedLLM(lambda *_: None))
+    filler = "Unrelated paragraph about something else entirely. " * 40
+    text = f"{filler}\nContact b@x.io on extension 42.\n{filler}\nAnnex: b@x.io reports to Ada.\n{filler}"
+    focused = orch._passages_mentioning(text, _descriptors("b@x.io"))
+    assert "extension 42" in focused
+    assert "reports to Ada" in focused
+    assert len(focused) < len(text) / 2
+    # An instance the text never names keeps the whole context.
+    assert orch._passages_mentioning(text, _descriptors("zz@nowhere.io")) == text

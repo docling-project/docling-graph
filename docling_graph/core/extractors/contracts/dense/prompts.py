@@ -238,8 +238,12 @@ def get_fill_batch_prompt(
     descriptors: list[dict[str, Any]],
     input_format: str = "markdown",
     has_reference_fields: bool = False,
+    recheck_note: str = "",
 ) -> dict[str, str]:
     """Build system and user prompts for one fill (Phase 2) batch.
+
+    ``recheck_note`` is appended on a targeted re-ask for fields a first pass
+    left empty (see ``DenseOrchestrator._recheck_minority_gaps``).
 
     The JSON schema is deliberately NOT embedded here: it is passed to the LLM
     call as ``schema_json`` and presented to the model by that layer (appended
@@ -276,6 +280,9 @@ def get_fill_batch_prompt(
         "Copy numeric values digit-for-digit from the document; never compute, round, or aggregate them. "
         "Values from table summary rows (totals, subtotals) belong to document-level fields, never to row-level instances. "
         "Omit values that are not present in the document rather than guessing. "
+        "An instance's fields may be stated in several places: read the whole text provided, "
+        "including any excerpts from elsewhere in the document listed after the main section — "
+        "a fact stated there about an instance is as valid as one in its own section. "
         "When a short summary field (a résumé, summary, or label) is derivable from a longer sibling field you are filling (its full text or description), derive it from that text rather than leaving it empty — a one-line condensation of the long field is a valid fill, not an invention. This applies ONLY to the short summary field: the long source field it is derived from must still be copied VERBATIM from the document, never paraphrased or shortened."
         f"{membership_rule}"
     )
@@ -289,6 +296,8 @@ def get_fill_batch_prompt(
         'Return JSON: {"items": [<filled object 1>, <filled object 2>, ...]} with one object per instance in the exact order listed above. '
         'Each object in "items" must fill every field of the item schema defined in the target schema.'
     )
+    if recheck_note:
+        user_prompt += f"\n\n{recheck_note}"
     return {"system": system_prompt, "user": user_prompt}
 
 

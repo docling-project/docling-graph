@@ -111,6 +111,13 @@ _VERIFY_ID_MAX_LISTED = 12
 
 # A fill call the server rejects for exceeding its context window is retried
 # with the context cut to this fraction, at most this many times.
+# A field left empty for a minority of a batch's instances while the majority
+# of their siblings have it is more often a miss than a real absence: those instances
+# are asked once more, for those fields only.
+_GAP_RECHECK_MIN_SIBLINGS = 3
+# The recheck reads only the passages mentioning the instance, unless that
+# would keep nearly all of the original context anyway.
+_RECHECK_FOCUS_MAX_SHARE = 0.8
 _FILL_CONTEXT_SHRINK_FACTOR = 0.7
 _MAX_FILL_CONTEXT_SHRINKS = 3
 
@@ -134,6 +141,29 @@ _FILL_MENTION_MIN_CHARS = 4
 # new information; such excerpts are used only after all body mentions.
 _FILL_MENTION_HEADING_ZONE_CHARS = 200
 _CHUNK_MARKER = re.compile(r"--- CHUNK \d+ ---\n")
+# Excerpts are widened to the nearest sentence, line or table-row boundary
+# within this many characters, so a model never reads half a statement.
+_FILL_MENTION_SNAP_CHARS = 140
+_EXCERPT_BOUNDARY = re.compile(r"\n|<nl/>|(?<=[.!?])\s")
+
+
+def _snap_to_boundaries(text: str, start: int, end: int) -> tuple[int, int]:
+    """Widen ``[start, end)`` to enclosing sentence/line/row boundaries nearby."""
+    before = [
+        m.end()
+        for m in _EXCERPT_BOUNDARY.finditer(text, max(0, start - _FILL_MENTION_SNAP_CHARS), start)
+    ]
+    if before:
+        start = before[-1]
+    elif start <= _FILL_MENTION_SNAP_CHARS:
+        start = 0
+    after = _EXCERPT_BOUNDARY.search(text, end, min(len(text), end + _FILL_MENTION_SNAP_CHARS))
+    if after is not None:
+        end = after.start() if text[after.start()] == "\n" else after.end()
+    elif len(text) - end <= _FILL_MENTION_SNAP_CHARS:
+        end = len(text)
+    return start, end
+
 
 # Id fields whose name promises a numeric/code identifier (document_number, ref_no,
 # invoice number...). On sparse documents a small model, lacking a real number,
@@ -1450,6 +1480,32 @@ def _sanitize_filled(
     return out
 
 
+def minority_gap_fields(items: list[dict[str, Any]], id_fields: list[str]) -> dict[int, list[str]]:
+    """Fields empty for a minority of ``items`` while most siblings state them.
+
+    Returns ``{item index: [field, ...]}``. Only scalar fields are considered,
+    instances that came back wholly empty are ignored (they are handled by the
+    fill retries), and a batch needs enough siblings for "most" to mean
+    something.
+    """
+    answered = [index for index, item in enumerate(items) if item]
+    if len(answered) < _GAP_RECHECK_MIN_SIBLINGS:
+        return {}
+    fields: list[str] = []
+    for index in answered:
+        for name, value in items[index].items():
+            if name not in id_fields and name not in fields and _is_usable_id_value(value):
+                fields.append(name)
+    gaps: dict[int, list[str]] = {}
+    for name in fields:
+        missing = [i for i in answered if items[i].get(name) in (None, "")]
+        filled = len(answered) - len(missing)
+        if missing and filled > len(missing):
+            for index in missing:
+                gaps.setdefault(index, []).append(name)
+    return gaps
+
+
 @dataclass
 class DenseOrchestratorConfig:
     """Runtime settings for dense extraction.
@@ -2295,6 +2351,8 @@ class DenseOrchestrator:
             "fill_context_mention_excerpts": self._counters.get("fill_context_mention_excerpts", 0),
             "fill_context_batches_trimmed": self._counters.get("fill_context_batches_trimmed", 0),
             "fill_context_shrunk": self._counters.get("fill_context_shrunk", 0),
+            "fill_fields_rechecked": self._counters.get("fill_fields_rechecked", 0),
+            "fill_fields_recovered": self._counters.get("fill_fields_recovered", 0),
             "skeleton_batches_reasked": self._counters.get("skeleton_batches_reasked", 0),
             "skeleton_ids_unverified": self._counters.get("skeleton_ids_unverified", 0),
             "skeleton_batches_failed": self._counters.get("failed_batch_count", 0),
@@ -2628,7 +2686,8 @@ class DenseOrchestrator:
         if excerpts:
             self._bump("fill_context_mention_excerpts", len(excerpts))
             parts.append(
-                "=== OTHER PLACES THESE INSTANCES ARE MENTIONED (excerpts) ===\n"
+                "=== OTHER PLACES THESE INSTANCES ARE MENTIONED (excerpts from elsewhere "
+                "in the same document; equally valid sources for their fields) ===\n"
                 + "\n[...]\n".join(excerpts)
             )
         scoped = "\n\n".join(parts)
@@ -2707,28 +2766,38 @@ class DenseOrchestrator:
                         0 <= position - end < _FILL_MENTION_HEADING_ZONE_CHARS
                         for end in marker_ends
                     )
-                    found.append(
-                        (
-                            int(in_heading),
-                            index,
-                            max(0, position - half),
-                            min(len(text), position + len(needle) + half),
-                        )
+                    start, end = _snap_to_boundaries(
+                        batch_texts[index],
+                        max(0, position - half),
+                        min(len(text), position + len(needle) + half),
                     )
+                    found.append((int(in_heading), index, start, end))
                     position = text.find(needle, position + len(needle))
         found.sort()
-        excerpts: list[str] = []
-        taken: dict[int, list[tuple[int, int]]] = {}
+        # Overlapping windows are merged, not skipped: instances filled together
+        # are often listed on adjacent lines (a directory, a register), and
+        # dropping an overlapping window loses the later lines.
+        spans: dict[int, list[list[int]]] = {}
+        order: list[tuple[int, list[int]]] = []
         used = 0
         for _heading, index, start, end in found:
-            if any(start < e and s < end for s, e in taken.get(index, [])):
-                continue  # overlaps an excerpt already taken
+            batch_spans = spans.setdefault(index, [])
+            overlapping = next((sp for sp in batch_spans if start <= sp[1] and sp[0] <= end), None)
+            if overlapping is not None:
+                grown = max(0, overlapping[0] - start) + max(0, end - overlapping[1])
+                if used + grown > budget:
+                    continue
+                overlapping[0] = min(overlapping[0], start)
+                overlapping[1] = max(overlapping[1], end)
+                used += grown
+                continue
             if used + (end - start) > budget:
-                break
-            taken.setdefault(index, []).append((start, end))
+                continue
+            span = [start, end]
+            batch_spans.append(span)
+            order.append((index, span))
             used += end - start
-            excerpts.append(batch_texts[index][start:end].strip())
-        return excerpts
+        return [batch_texts[index][span[0] : span[1]].strip() for index, span in order]
 
     def _run_one_fill_batch(
         self,
@@ -2772,9 +2841,108 @@ class DenseOrchestrator:
             has_reference_fields=path_has_reference_fields(self._template, spec),
             depth=0,
         )
+        self._recheck_minority_gaps(
+            aligned,
+            path=path,
+            spec=spec,
+            descriptors=batch_descriptors,
+            schema_json=json.dumps(wrapped_schema),
+            fill_markdown=fill_markdown,
+            context=context,
+        )
         model = get_model_for_path(self._template, path)
         sanitized = _sanitize_filled(aligned, batch_descriptors, spec, model)
         return (path, batch_index, sanitized)
+
+    def _recheck_minority_gaps(
+        self,
+        aligned: list[dict[str, Any]],
+        *,
+        path: str,
+        spec: NodeSpec,
+        descriptors: list[dict[str, Any]],
+        schema_json: str,
+        fill_markdown: str,
+        context: str,
+    ) -> None:
+        """Ask once more for fields a few instances lack but their siblings have.
+
+        Updates ``aligned`` in place, and only ever turns an empty field into a
+        stated value: nothing already filled is overwritten.
+        """
+        gaps = minority_gap_fields(aligned, list(spec.id_fields))
+        if not gaps:
+            return
+        indexes = sorted(gaps)
+        lines = [
+            f"- {json.dumps(descriptors[i].get('ids') or {}, default=str)}: {', '.join(gaps[i])}"
+            for i in indexes
+        ]
+        note = (
+            "NOTE: a previous pass left the fields below empty, although the document states "
+            "the same fields for comparable instances. Re-read the whole text for each instance "
+            "— lists, tables and appendices included — and fill a field when the document "
+            "states it. Keep it null only when it is truly not stated; never guess.\n"
+            + "\n".join(lines)
+        )
+        self._bump("fill_fields_rechecked", sum(len(gaps[i]) for i in indexes))
+        asked = [descriptors[i] for i in indexes]
+        second = self._fill_instances(
+            path=path,
+            spec=spec,
+            descriptors=asked,
+            schema_json=schema_json,
+            fill_markdown=self._passages_mentioning(fill_markdown, asked),
+            context=f"{context}_recheck",
+            has_reference_fields=False,
+            depth=_MAX_FILL_SPLIT_DEPTH,
+            recheck_note=note,
+            count_unfilled=False,
+        )
+        recovered = 0
+        for index, item in zip(indexes, second, strict=True):
+            for name in gaps[index]:
+                if _is_usable_id_value(item.get(name)):
+                    aligned[index][name] = item[name]
+                    recovered += 1
+        if recovered:
+            self._bump("fill_fields_recovered", recovered)
+
+    def _passages_mentioning(self, text: str, descriptors: list[dict[str, Any]]) -> str:
+        """The parts of ``text`` that mention the instances, or ``text`` itself.
+
+        A value missed in a long context is usually found once the model only
+        has to read the passages about the instance in question. Falls back to
+        the whole text when the identifiers cannot be located in it (the
+        instance is then described without being named) or when the passages
+        would not be meaningfully shorter.
+        """
+        needles = [n.casefold() for n in self._instance_needles(descriptors)]
+        folded = text.casefold()
+        if not needles or len(folded) != len(text):
+            return text
+        spans: list[list[int]] = []
+        for needle in needles:
+            position = folded.find(needle)
+            while position != -1:
+                start, end = _snap_to_boundaries(
+                    text,
+                    max(0, position - _FILL_MENTION_EXCERPT_CHARS),
+                    min(len(text), position + len(needle) + _FILL_MENTION_EXCERPT_CHARS),
+                )
+                spans.append([start, end])
+                position = folded.find(needle, position + len(needle))
+        if not spans:
+            return text
+        spans.sort()
+        merged = [spans[0]]
+        for start, end in spans[1:]:
+            if start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        passages = "\n…\n".join(text[start:end].strip() for start, end in merged)
+        return passages if len(passages) < len(text) * _RECHECK_FOCUS_MAX_SHARE else text
 
     def _fill_instances(
         self,
@@ -2787,6 +2955,8 @@ class DenseOrchestrator:
         context: str,
         has_reference_fields: bool,
         depth: int,
+        recheck_note: str = "",
+        count_unfilled: bool = True,
     ) -> list[dict[str, Any]]:
         """Fill ``descriptors``; one aligned object per descriptor, in order.
 
@@ -2804,6 +2974,7 @@ class DenseOrchestrator:
             descriptors=descriptors,
             input_format=self._config.input_format,
             has_reference_fields=has_reference_fields,
+            recheck_note=recheck_note,
         )
         attempts = 1 + (self._config.max_pass_retries if len(descriptors) == 1 else 0)
         items: list[Any] | None = None
@@ -2847,6 +3018,7 @@ class DenseOrchestrator:
                     descriptors=descriptors,
                     input_format=self._config.input_format,
                     has_reference_fields=has_reference_fields,
+                    recheck_note=recheck_note,
                 )
                 continue
             if items is not None:
@@ -2879,10 +3051,14 @@ class DenseOrchestrator:
                         context=context,
                         has_reference_fields=has_reference_fields,
                         depth=depth + 1,
+                        recheck_note=recheck_note,
+                        count_unfilled=count_unfilled,
                     )
                 )
             return merged
 
+        if items is None and not count_unfilled:
+            return [{} for _ in descriptors]
         if items is None:
             self._bump("fill_instances_unfilled", len(descriptors))
             logger.warning(
