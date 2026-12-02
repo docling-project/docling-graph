@@ -268,3 +268,66 @@ class TestCLIMergeCommand:
         run_a, run_b = two_runs
         result = cli_runner.invoke(app, ["merge", str(run_a), str(run_b), "--precedence", "wrong"])
         assert result.exit_code == 1
+
+
+class TestMergeLargeInputOptions:
+    """Options for merges too large for a command line or a browser view."""
+
+    def test_inputs_file_lists_runs_relative_to_itself(self, cli_runner, tmp_path, two_runs):
+        run_a, run_b = two_runs
+        manifest = run_a.parent / "runs.txt"
+        manifest.write_text(
+            f"# runs to merge\n{run_a.name}\n\n{run_b.resolve()}\n", encoding="utf-8"
+        )
+        out_dir = tmp_path / "merged"
+
+        result = cli_runner.invoke(
+            app, ["merge", "--inputs-file", str(manifest), "-o", str(out_dir)]
+        )
+
+        assert result.exit_code == 0, result.output
+        report = json.loads((out_dir / "docling_graph" / "merge_report.json").read_text())
+        assert len(report["sources"]) == 2
+
+    def test_no_inputs_is_an_error(self, cli_runner, tmp_path):
+        result = cli_runner.invoke(app, ["merge", "-o", str(tmp_path / "merged")])
+        assert result.exit_code == 1
+        assert "no inputs" in result.output
+
+    def test_missing_inputs_file_is_an_error(self, cli_runner, tmp_path):
+        result = cli_runner.invoke(app, ["merge", "--inputs-file", str(tmp_path / "nope.txt")])
+        assert result.exit_code == 1
+        assert "inputs file not found" in result.output
+
+    def test_no_html_skips_the_interactive_view(self, cli_runner, tmp_path, two_runs):
+        run_a, run_b = two_runs
+        out_dir = tmp_path / "merged"
+        result = cli_runner.invoke(
+            app, ["merge", str(run_a), str(run_b), "--no-html", "-o", str(out_dir)]
+        )
+        assert result.exit_code == 0, result.output
+        assert (out_dir / "docling_graph" / "graph.json").is_file()
+        assert not (out_dir / "docling_graph" / "graph.html").exists()
+
+    def test_html_is_skipped_automatically_for_very_large_graphs(
+        self, cli_runner, tmp_path, two_runs, monkeypatch
+    ):
+        import docling_graph.cli.commands.merge as merge_module
+
+        monkeypatch.setattr(merge_module, "HTML_AUTO_NODE_LIMIT", 1)
+        run_a, run_b = two_runs
+        out_dir = tmp_path / "merged"
+        result = cli_runner.invoke(app, ["merge", str(run_a), str(run_b), "-o", str(out_dir)])
+        assert result.exit_code == 0, result.output
+        assert not (out_dir / "docling_graph" / "graph.html").exists()
+
+    def test_cypher_export_of_a_merge_is_batched(self, cli_runner, tmp_path, two_runs):
+        run_a, run_b = two_runs
+        out_dir = tmp_path / "merged"
+        result = cli_runner.invoke(
+            app,
+            ["merge", str(run_a), str(run_b), "--export-format", "cypher", "-o", str(out_dir)],
+        )
+        assert result.exit_code == 0, result.output
+        script = (out_dir / "docling_graph" / "graph.cypher").read_text(encoding="utf-8")
+        assert "UNWIND [" in script

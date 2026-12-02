@@ -401,3 +401,66 @@ class TestCypherExporterCreateStyle:
         content = _export(typed_graph, tmp_path, style="create")
         assert content.count("CREATE CONSTRAINT") == 2
         assert len(_statements(content)) == 5
+
+
+class TestBatchedExport:
+    """UNWIND batching: same graph, far fewer statements."""
+
+    @staticmethod
+    def _graph(nodes: int) -> nx.DiGraph:
+        graph = nx.DiGraph()
+        for i in range(nodes):
+            graph.add_node(f"p{i}", label="Person", id=f"p{i}", name=f"Name {i}", rank=i)
+        graph.add_node("c", label="Company", id="c", name="ACME")
+        for i in range(nodes):
+            graph.add_edge(f"p{i}", "c", label="works_for", since=2000 + i)
+        return graph
+
+    def test_rejects_non_positive_batch_size(self):
+        with pytest.raises(ValueError, match="batch_size must be positive"):
+            CypherExporter(batch_size=0)
+
+    def test_rows_are_grouped_per_label_and_chunked(self, tmp_path):
+        path = tmp_path / "g.cypher"
+        CypherExporter(batch_size=4).export(self._graph(10), path)
+        script = path.read_text()
+
+        # 10 Person rows -> 3 batches, 1 Company -> 1 batch, 10 edges -> 3 batches.
+        assert script.count("UNWIND [") == 7
+        assert script.count("MERGE (n:Person {id: row.id})") == 3
+        assert script.count("MERGE (n:Company {id: row.id})") == 1
+        assert script.count("MERGE (a)-[r:WORKS_FOR]->(b)") == 3
+        assert "MATCH (a:Person {id: row.s}), (b:Company {id: row.t})" in script
+        assert '{id: "p3", props: {name: "Name 3", rank: 3}}' in script
+        assert '{s: "p3", t: "c", props: {since: 2003}}' in script
+        # No per-node statements remain.
+        assert 'MERGE (n:Person {id: "p3"})' not in script
+
+    def test_batched_script_has_far_fewer_statements(self, tmp_path):
+        graph = self._graph(500)
+        plain, batched = tmp_path / "plain.cypher", tmp_path / "batched.cypher"
+        CypherExporter().export(graph, plain)
+        CypherExporter(batch_size=1000).export(graph, batched)
+
+        assert plain.read_text().count(";\n") > 1000
+        assert batched.read_text().count(";\n") < 10
+
+    def test_create_style_batches_with_create(self, tmp_path):
+        path = tmp_path / "g.cypher"
+        CypherExporter(style="create", batch_size=100).export(self._graph(3), path)
+        script = path.read_text()
+        assert "CREATE (n:Person {id: row.id})" in script
+        assert "CREATE (a)-[r:WORKS_FOR]->(b)" in script
+
+    def test_also_labels_emit_their_own_relationships(self, tmp_path):
+        graph = self._graph(1)
+        graph.edges["p0", "c"]["also_labels"] = ["employed by", "WORKS_FOR"]
+        plain, batched = tmp_path / "plain.cypher", tmp_path / "batched.cypher"
+        CypherExporter().export(graph, plain)
+        CypherExporter(batch_size=10).export(graph, batched)
+
+        assert "MERGE (a)-[:EMPLOYED_BY]->(b);" in plain.read_text()
+        assert "MERGE (a)-[r:EMPLOYED_BY]->(b)" in batched.read_text()
+        # The main type is not duplicated.
+        assert plain.read_text().count(":WORKS_FOR]") == 1
+        assert batched.read_text().count(":WORKS_FOR]") == 1

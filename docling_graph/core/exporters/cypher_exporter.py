@@ -37,22 +37,41 @@ class CypherExporter:
         ``create``: plain CREATE statements. Faster on a first load but not
             re-runnable: a second run trips the uniqueness constraints instead
             of silently duplicating the graph.
+
+    Batching:
+        With ``batch_size`` set, rows are grouped per label (nodes) and per
+        (source label, target label, type) (relationships) and written as
+        ``UNWIND [...] AS row`` statements of at most that many rows. The
+        resulting graph is the same; the script has orders of magnitude fewer
+        statements, which is what makes loading a large merged graph practical
+        (one statement — one transaction, one plan — per node does not scale).
     """
 
-    def __init__(self, config: ExportConfig | None = None, style: CypherStyle = "merge") -> None:
+    def __init__(
+        self,
+        config: ExportConfig | None = None,
+        style: CypherStyle = "merge",
+        batch_size: int | None = None,
+    ) -> None:
         """Initialize Cypher exporter.
 
         Args:
             config: Export configuration. Uses defaults if None.
             style: Script style, ``merge`` (idempotent, default) or ``create``.
+            batch_size: Rows per ``UNWIND`` statement; None (default) writes
+                one statement per node and per relationship.
 
         Raises:
-            ValueError: If style is not ``merge`` or ``create``.
+            ValueError: If style is not ``merge`` or ``create``, or
+                ``batch_size`` is not positive.
         """
         if style not in ("merge", "create"):
             raise ValueError(f"Unknown Cypher style: {style!r} (expected 'merge' or 'create')")
+        if batch_size is not None and batch_size < 1:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
         self.config = config or ExportConfig()
         self.style: CypherStyle = style
+        self.batch_size = batch_size
 
     def export(self, graph: nx.DiGraph, output_path: Path) -> None:
         """Export graph to Cypher script.
@@ -89,10 +108,16 @@ class CypherExporter:
                 f.write(statement)
 
             f.write("\n// --- Nodes ---\n")
-            self._write_nodes(graph, identities, f)
+            if self.batch_size:
+                self._write_nodes_batched(graph, identities, f)
+            else:
+                self._write_nodes(graph, identities, f)
 
             f.write("\n// --- Relationships ---\n")
-            self._write_relationships(graph, identities, f)
+            if self.batch_size:
+                self._write_relationships_batched(graph, identities, f)
+            else:
+                self._write_relationships(graph, identities, f)
 
     def validate_graph(self, graph: nx.DiGraph) -> bool:
         """Validate that graph is not empty.
@@ -313,3 +338,79 @@ class CypherExporter:
                 file.write("SET " + ", ".join(f"r.{k} = {v}" for k, v in props) + ";\n")
             else:
                 file.write(f"MERGE (a)-[:{rel_type}]->(b);\n")
+            # A merged graph keeps one edge per node pair; relationship types
+            # other inputs used for the same pair are recorded in
+            # ``also_labels`` and become relationships of their own here.
+            for extra_type in self._extra_relationship_types(data, rel_type):
+                file.write(
+                    f"MATCH (a:{self._format_identifier(source_label)} {{id: {source_id}}}), "
+                    f"(b:{self._format_identifier(target_label)} {{id: {target_id}}})\n"
+                )
+                verb = "CREATE" if self.style == "create" else "MERGE"
+                file.write(f"{verb} (a)-[:{extra_type}]->(b);\n")
+
+    def _extra_relationship_types(self, data: Mapping[str, Any], rel_type: str) -> list[str]:
+        """Sanitized relationship types listed in ``also_labels``, minus the main one."""
+        extras: list[str] = []
+        raw = data.get("also_labels")
+        for label in raw if isinstance(raw, list) else []:
+            extra = self._sanitize_identifier(str(label).upper())
+            if extra and extra != rel_type and extra not in extras:
+                extras.append(extra)
+        return extras
+
+    def _map_literal(self, props: list[tuple[str, str]]) -> str:
+        return "{" + ", ".join(f"{key}: {value}" for key, value in props) + "}"
+
+    def _write_unwind(self, rows: list[str], body: str, file: TextIO) -> None:
+        """Write ``rows`` as UNWIND statements of at most ``batch_size`` rows."""
+        size = self.batch_size or len(rows)
+        for start in range(0, len(rows), size):
+            file.write("UNWIND [\n  ")
+            file.write(",\n  ".join(rows[start : start + size]))
+            file.write(f"\n] AS row\n{body};\n")
+
+    def _write_nodes_batched(
+        self, graph: nx.DiGraph, identities: Mapping[Any, tuple[str, str]], file: TextIO
+    ) -> None:
+        """Write nodes as per-label UNWIND batches."""
+        rows_by_label: dict[str, list[str]] = {}
+        for node_id, data in graph.nodes(data=True):
+            label, id_literal = identities[node_id]
+            props = self._cypher_properties(data, exclude=("label", "id"))
+            rows_by_label.setdefault(label, []).append(
+                f"{{id: {id_literal}, props: {self._map_literal(props)}}}"
+            )
+        for label, rows in rows_by_label.items():
+            label_fmt = self._format_identifier(label)
+            if self.style == "create":
+                body = f"CREATE (n:{label_fmt} {{id: row.id}})\nSET n += row.props"
+            else:
+                body = f"MERGE (n:{label_fmt} {{id: row.id}})\nSET n += row.props"
+            self._write_unwind(rows, body, file)
+
+    def _write_relationships_batched(
+        self, graph: nx.DiGraph, identities: Mapping[Any, tuple[str, str]], file: TextIO
+    ) -> None:
+        """Write relationships as UNWIND batches per (source label, target label, type)."""
+        rows_by_group: dict[tuple[str, str, str], list[str]] = {}
+        for source, target, data in graph.edges(data=True):
+            source_label, source_id = identities[source]
+            target_label, target_id = identities[target]
+            rel_type = self._sanitize_identifier(str(data.get("label") or "RELATED_TO").upper())
+            props = self._cypher_properties(data, exclude=("label",))
+            rows_by_group.setdefault((source_label, target_label, rel_type), []).append(
+                f"{{s: {source_id}, t: {target_id}, props: {self._map_literal(props)}}}"
+            )
+            for extra_type in self._extra_relationship_types(data, rel_type):
+                rows_by_group.setdefault((source_label, target_label, extra_type), []).append(
+                    f"{{s: {source_id}, t: {target_id}, props: {{}}}}"
+                )
+        verb = "CREATE" if self.style == "create" else "MERGE"
+        for (source_label, target_label, rel_type), rows in rows_by_group.items():
+            body = (
+                f"MATCH (a:{self._format_identifier(source_label)} {{id: row.s}}), "
+                f"(b:{self._format_identifier(target_label)} {{id: row.t}})\n"
+                f"{verb} (a)-[r:{rel_type}]->(b)\nSET r += row.props"
+            )
+            self._write_unwind(rows, body, file)
