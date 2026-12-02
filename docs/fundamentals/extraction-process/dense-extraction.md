@@ -110,7 +110,7 @@ Dense is the contract with the richest [grounding](../graph-management/provenanc
 
 **Tables split across chunks:** when a DocLang table is too large for one chunk, the continuation chunk reopens the table with its header row and no row is cut in half.
 
-**Fill recovery:** a fill call that fails or hits the output limit is halved and retried, and a single instance is retried once. Whatever still cannot be filled is kept with its identifiers only and counted in `fill_instances_unfilled`, so a lossy run is visible in the stats. Fill responses are matched to the requested instances by the identifier they echo, not by position, so a response that skips or reorders an instance no longer shifts values onto the wrong node.
+**Fill recovery:** a fill call that fails or hits the output limit is halved and retried, and a single instance is retried once. Whatever still cannot be filled is kept with its identifiers only and counted in `fill_instances_unfilled`, so a lossy run is visible in the stats. Fill responses are matched to the requested instances by the identifier they echo, not by position, so a response that skips or reorders an instance no longer shifts values onto the wrong node. When a fill batch of three or more instances leaves a field empty for a minority of them while the majority of their siblings have it, those instances are asked once more for those fields only (`fill_fields_rechecked` / `fill_fields_recovered`); the second answer can only fill an empty field, never overwrite a value.
 
 **Token cost:** every run records LLM calls and input/output tokens per call type (`dense_skeleton`, `dense_fill`, `dense_reconcile`, ...) in `metadata.json` under `results.llm_usage`, and logs the totals.
 
@@ -162,7 +162,7 @@ With `debug=True`, the debug directory (`outputs/{document}_{timestamp}/debug/`)
 |------|----------|
 | `dense_skeleton_graph.json` | Merged Phase 1 skeleton nodes (paths + identities, no property values) |
 | `dense_merge_stats.json` | Phase 2 merge-into-root stats: attached/recovered/dropped instance counts |
-| `dense_run_stats.json` | The same run-level counters surfaced in `metadata.json` `results.dense`, including the fill-phase counters `fill_split_count`, `fill_items_realigned`, `fill_instances_unfilled`, `fill_context_truncated`, `fill_context_mention_excerpts`, `fill_context_batches_trimmed`, `fill_context_shrunk`, `skeleton_batches_reasked` and `skeleton_ids_unverified` |
+| `dense_run_stats.json` | The same run-level counters surfaced in `metadata.json` `results.dense`, including the fill-phase counters `fill_split_count`, `fill_items_realigned`, `fill_instances_unfilled`, `fill_context_truncated`, `fill_context_mention_excerpts`, `fill_context_batches_trimmed`, `fill_context_shrunk`, `fill_fields_rechecked`, `fill_fields_recovered`, `skeleton_batches_reasked` and `skeleton_ids_unverified` |
 | `dense_provenance.json` | The full provenance ledger for the run (present when `provenance` is not `"off"`; see [Data Grounding & Provenance](../graph-management/provenance.md)) |
 | `trace_data.json` | The full step-by-step pipeline trace |
 
