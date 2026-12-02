@@ -103,18 +103,37 @@ _RECONCILE_MAX_INSTANCES_PER_CALL = 100
 # halvings already isolate a single instance).
 _MAX_FILL_SPLIT_DEPTH = 3
 
+# Skeleton identifier verification: values shorter than this (after reduction
+# to alphanumerics) are too short to verify meaningfully; at most this many
+# offending identifiers are quoted back to the model.
+_VERIFY_ID_MIN_CHARS = 3
+_VERIFY_ID_MAX_LISTED = 12
+
+# A fill call the server rejects for exceeding its context window is retried
+# with the context cut to this fraction, at most this many times.
+_FILL_CONTEXT_SHRINK_FACTOR = 0.7
+_MAX_FILL_CONTEXT_SHRINKS = 3
+
 # Hard ceiling on the document text sent with one fill call. A longer context is
 # cut at this length — counted and logged, never silent.
 _FILL_CONTEXT_MAX_CHARS = 120_000
 
-# Scoped fill context: besides the batches where an instance was discovered, add
-# up to this many batches (nearest first) whose text mentions one of its
-# identifier values. Sequential skeleton runs tell the model NOT to re-emit
-# known entities, so later mentions — where an entity's details often live —
-# are otherwise invisible to its fill call.
-_FILL_MENTION_BATCHES_PER_INSTANCE = 4
+# Scoped fill context, beyond the batches where an instance was discovered:
+# short excerpts around every OTHER place its identifier is printed. Sequential
+# skeleton runs tell the model not to re-emit known entities, and details often
+# live far from the first mention (an appendix, a register table), so without
+# this they are invisible to the fill call. Excerpts rather than whole batches:
+# an identifier repeated in section headings would otherwise pull most of the
+# document back in.
+_FILL_MENTION_EXCERPT_CHARS = 320
+# Share of the fill context budget reserved for those excerpts.
+_FILL_MENTION_BUDGET_SHARE = 0.3
 # Identifier values shorter than this are too common to locate mentions with.
 _FILL_MENTION_MIN_CHARS = 4
+# A mention this close to a chunk marker is the chunk's heading breadcrumb, not
+# new information; such excerpts are used only after all body mentions.
+_FILL_MENTION_HEADING_ZONE_CHARS = 200
+_CHUNK_MARKER = re.compile(r"--- CHUNK \d+ ---\n")
 
 # Id fields whose name promises a numeric/code identifier (document_number, ref_no,
 # invoice number...). On sparse documents a small model, lacking a real number,
@@ -711,6 +730,10 @@ _TEXT_ANCHOR_CARRY_LIMIT = 12
 # Minimum folded length before a child id value is verbatim-located in chunk
 # text; shorter strings match all over the document and prove nothing.
 _TEXT_ANCHOR_MIN_LOCATE_CHARS = 12
+# Shorter id values (codes) are located only inside the child's own source
+# chunks, as whole tokens, and only when they occur in at most this many.
+_TEXT_ANCHOR_MIN_SHORT_LOCATE_CHARS = 4
+_TEXT_ANCHOR_SHORT_ID_MAX_CHUNKS = 3
 # Minimum normalized length for a parent id value to serve as a text anchor.
 _TEXT_ANCHOR_MIN_VALUE_CHARS = 4
 
@@ -881,16 +904,33 @@ class _ParentResolver:
         return owner_map
 
     def _locate_child_chunks(self, child_desc: dict[str, Any]) -> list[int]:
-        """Chunks whose text verbatim-contains one of the child's id values."""
+        """Chunks whose text verbatim-contains one of the child's id values.
+
+        Long values are searched across the whole document. Short ones (codes
+        such as "KX-1029") match too easily for that, so they are searched only
+        in the chunks the model was reading when it emitted the child, as whole
+        tokens, and trusted only when they pin a few chunks — without this,
+        code-identified children could never be located and every one whose
+        parent handle was missing was dropped.
+        """
         located: set[int] = set()
         folded_chunks = self._folded_chunk_texts()
+        source_chunks = [
+            c
+            for c in (child_desc.get("_source_chunk_ids") or [])
+            if isinstance(c, int) and c in folded_chunks
+        ]
         for value in (child_desc.get("ids") or {}).values():
             needle = _fold_text(str(value))
-            if len(needle) < _TEXT_ANCHOR_MIN_LOCATE_CHARS:
-                continue
-            for chunk_id, folded in folded_chunks.items():
-                if needle in folded:
-                    located.add(chunk_id)
+            if len(needle) >= _TEXT_ANCHOR_MIN_LOCATE_CHARS:
+                for chunk_id, folded in folded_chunks.items():
+                    if needle in folded:
+                        located.add(chunk_id)
+            elif len(needle) >= _TEXT_ANCHOR_MIN_SHORT_LOCATE_CHARS and source_chunks:
+                pattern = re.compile(rf"(?<![0-9a-z]){re.escape(needle)}(?![0-9a-z])")
+                hits = [c for c in source_chunks if pattern.search(folded_chunks[c])]
+                if 0 < len(hits) <= _TEXT_ANCHOR_SHORT_ID_MAX_CHUNKS:
+                    located.update(hits)
         return sorted(located)
 
     def _text_anchor_parent(
@@ -1439,6 +1479,10 @@ class DenseOrchestratorConfig:
     # Serialization the LLM sees: "markdown" (default), "doclang", "doclang-geo".
     # DocLang formats add a one-line orientation to skeleton/fill prompts.
     input_format: str = "markdown"
+    # Largest document context (characters) one fill call may carry. The
+    # backend derives it from the model's context window and output budget;
+    # the default only applies when the window is unknown.
+    fill_context_max_chars: int = _FILL_CONTEXT_MAX_CHARS
 
     @classmethod
     def from_dict(cls, config: dict[str, Any] | None) -> DenseOrchestratorConfig:
@@ -1467,6 +1511,9 @@ class DenseOrchestratorConfig:
             dedupe_mode=dedupe_mode,
             provenance_mode=provenance_mode,
             input_format=input_format,
+            fill_context_max_chars=max(
+                2_000, int(c.get("fill_context_max_chars") or _FILL_CONTEXT_MAX_CHARS)
+            ),
         )
 
 
@@ -1589,6 +1636,7 @@ class DenseOrchestrator:
         prompt_paths: list[str] | None = None,
         known_handles: dict[int, dict[str, Any]] | None = None,
         coverage_retry: bool = False,
+        correction_note: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Run the LLM for one skeleton batch.
 
@@ -1614,6 +1662,7 @@ class DenseOrchestrator:
             semantic_guide=semantic_guide,
             input_format=self._config.input_format,
             coverage_retry=coverage_retry,
+            correction_note=correction_note,
         )
         truncated = False
         for attempt in range(self._config.max_pass_retries + 1):
@@ -1719,6 +1768,27 @@ class DenseOrchestrator:
             known_handles=known_handles,
             coverage_retry=coverage_retry,
         )
+        if nodes and not truncated:
+            nodes = self._verify_skeleton_ids(
+                nodes,
+                batch,
+                lambda note: self._call_skeleton_batch(
+                    batch_idx,
+                    batch,
+                    total_batches,
+                    catalog_block,
+                    allowed_paths,
+                    global_context,
+                    semantic_guide,
+                    schema_json,
+                    context,
+                    already_found_str,
+                    allow_escalation=allow_escalation,
+                    known_handles=known_handles,
+                    coverage_retry=coverage_retry,
+                    correction_note=note,
+                )[0],
+            )
         if truncated and len(batch) > 1 and _depth < _MAX_SKELETON_SPLIT_DEPTH:
             self._bump("split_count")
             mid = len(batch) // 2
@@ -1770,6 +1840,84 @@ class DenseOrchestrator:
             )
             return (batch_idx, [])
         return (batch_idx, nodes)
+
+    @staticmethod
+    def _ids_not_in_text(nodes: list[dict[str, Any]], squashed_text: str) -> list[dict[str, Any]]:
+        """Non-root nodes carrying an identifier value the batch text does not contain.
+
+        Compared on the alphanumeric projection, so spacing, casing, accents
+        and punctuation never cause a mismatch. Values with no Latin
+        alphanumerics cannot be checked this way and are left alone.
+        """
+        missing: list[dict[str, Any]] = []
+        for node in nodes:
+            if not node.get("path"):
+                continue
+            for value in (node.get("ids") or {}).values():
+                squashed = _squash_anchor(str(value))
+                if len(squashed) >= _VERIFY_ID_MIN_CHARS and squashed not in squashed_text:
+                    missing.append(node)
+                    break
+        return missing
+
+    def _verify_skeleton_ids(
+        self,
+        nodes: list[dict[str, Any]],
+        batch: list[tuple[int, str, int]],
+        reask: Callable[[str], list[dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        """Check that identifiers were copied from the text; re-ask once if not.
+
+        Identifiers are what nodes are matched and linked by, and they are
+        supposed to be verbatim. Small models nevertheless continue a pattern
+        ("LT-2462" for a row printed "DJ-2462") or glue a neighbouring cell
+        onto a code ("QL-1656 bracket"). Such nodes can never be linked or
+        filled, and the real entities are lost. The batch is asked again with
+        the offending identifiers named; the corrected answer replaces the
+        unverifiable nodes of the first one. Nothing is dropped unless the
+        model itself withdraws it.
+        """
+        squashed_text = _squash_anchor(" ".join(text for _, text, _ in batch))
+        unverified = self._ids_not_in_text(nodes, squashed_text)
+        if not unverified:
+            return nodes
+        shown = [
+            json.dumps(node.get("ids") or {}, ensure_ascii=False)
+            for node in unverified[:_VERIFY_ID_MAX_LISTED]
+        ]
+        note = (
+            "NOTE: your previous answer for this batch contained identifiers that do not "
+            f"occur in the text: {', '.join(shown)}"
+            + (" (and others)" if len(unverified) > len(shown) else "")
+            + ". An identifier is ONE value copied character for character from the text — "
+            "check every code against the row or line it comes from, and never append a "
+            "neighbouring cell to it. Answer again for the whole batch.\n\n"
+        )
+        self._bump("skeleton_batches_reasked")
+        corrected = reask(note)
+        if not corrected:
+            self._bump("skeleton_ids_unverified", len(unverified))
+            return nodes
+        still_unverified = self._ids_not_in_text(corrected, squashed_text)
+        self._bump("skeleton_ids_unverified", len(still_unverified))
+        # Corrected answer first; keep what the first answer got right and the
+        # corrected one happened to omit.
+        rejected = {id(node) for node in unverified}
+        seen = {
+            (node["path"], json.dumps(node.get("ids") or {}, sort_keys=True)) for node in corrected
+        }
+        merged = list(corrected)
+        for node in nodes:
+            key = (node["path"], json.dumps(node.get("ids") or {}, sort_keys=True))
+            if id(node) not in rejected and key not in seen:
+                seen.add(key)
+                merged.append(node)
+        logger.info(
+            "Skeleton batch re-asked: %s identifier(s) not found in the text, %s after correction",
+            len(unverified),
+            len(still_unverified),
+        )
+        return merged
 
     def _shallow_skeleton_artifacts(
         self,
@@ -2144,7 +2292,11 @@ class DenseOrchestrator:
             "fill_items_realigned": self._counters.get("fill_items_realigned", 0),
             "fill_instances_unfilled": self._counters.get("fill_instances_unfilled", 0),
             "fill_context_truncated": self._counters.get("fill_context_truncated", 0),
-            "fill_context_mention_batches": self._counters.get("fill_context_mention_batches", 0),
+            "fill_context_mention_excerpts": self._counters.get("fill_context_mention_excerpts", 0),
+            "fill_context_batches_trimmed": self._counters.get("fill_context_batches_trimmed", 0),
+            "fill_context_shrunk": self._counters.get("fill_context_shrunk", 0),
+            "skeleton_batches_reasked": self._counters.get("skeleton_batches_reasked", 0),
+            "skeleton_ids_unverified": self._counters.get("skeleton_ids_unverified", 0),
             "skeleton_batches_failed": self._counters.get("failed_batch_count", 0),
             "parents_from_already_found": self._counters.get("parents_from_already_found", 0),
             "coverage_pass_recovered": self._counters.get("coverage_pass_recovered", 0),
@@ -2437,70 +2589,146 @@ class DenseOrchestrator:
         The root instance and nodes without provenance always get the full
         document, as does any scoped context that would not actually shrink it.
         """
+        budget = self._config.fill_context_max_chars
         if self._config.fill_context_mode != "scoped" or path == "":
-            return full_markdown
+            return self._fit_whole_document(full_markdown, budget, path)
         indexes: set[int] = set()
         for desc in batch_descriptors:
             for idx in desc.get("_source_batch_indexes") or []:
                 if isinstance(idx, int) and 0 <= idx < len(batch_texts):
                     indexes.add(idx)
         if not indexes:
-            return full_markdown
-        mentions = self._mention_batch_indexes(batch_descriptors, batch_texts, indexes)
-        if mentions:
-            self._bump("fill_context_mention_batches", len(mentions))
-            indexes |= mentions
-        parts: list[str] = []
-        if global_head and 0 not in indexes:
-            parts.append(global_head)
-        parts.extend(batch_texts[i] for i in sorted(indexes))
+            return self._fit_whole_document(full_markdown, budget, path)
+
+        needles = self._instance_needles(batch_descriptors)
+        folded = self._folded_batch_texts(batch_texts)
+        head = global_head if global_head and 0 not in indexes else ""
+        excerpt_budget = int(budget * _FILL_MENTION_BUDGET_SHARE)
+        batch_budget = budget - excerpt_budget - len(head)
+
+        # An instance emitted by many parallel batches lists them all as its
+        # sources; together they can exceed the model's window. Keep the ones
+        # that say the most about it (most identifier occurrences), in
+        # document order.
+        chosen = sorted(indexes)
+        if sum(len(batch_texts[i]) for i in chosen) > batch_budget:
+            ranked = sorted(indexes, key=lambda i: (-sum(folded[i].count(n) for n in needles), i))
+            chosen, used = [], 0
+            for i in ranked:
+                if chosen and used + len(batch_texts[i]) > batch_budget:
+                    continue
+                chosen.append(i)
+                used += len(batch_texts[i])
+            self._bump("fill_context_batches_trimmed", len(indexes) - len(chosen))
+            chosen.sort()
+
+        parts: list[str] = [head] if head else []
+        parts.extend(batch_texts[i] for i in chosen)
+        excerpts = self._mention_excerpts(needles, batch_texts, set(chosen), excerpt_budget)
+        if excerpts:
+            self._bump("fill_context_mention_excerpts", len(excerpts))
+            parts.append(
+                "=== OTHER PLACES THESE INSTANCES ARE MENTIONED (excerpts) ===\n"
+                + "\n[...]\n".join(excerpts)
+            )
         scoped = "\n\n".join(parts)
-        if len(scoped) >= len(full_markdown):
+        if len(scoped) >= len(full_markdown) and len(full_markdown) <= budget:
             return full_markdown
-        return scoped
+        return scoped[:budget]
+
+    def _fit_whole_document(self, full_markdown: str, budget: int, path: str) -> str:
+        """The whole document when it fits the budget, else its head and tail.
+
+        Whole-document context is used for the root, whose own fields (titles,
+        reference codes, dates, totals) are printed at the start or the end.
+        """
+        if len(full_markdown) <= budget:
+            return full_markdown
+        self._bump("fill_context_truncated")
+        if not self._fill_context_warned:
+            self._fill_context_warned = True
+            logger.warning(
+                "Document (%s chars) exceeds the fill context budget (%s chars) for path '%s': "
+                "sending its beginning and end only. Values printed in the middle cannot be "
+                "filled for this path; use a model with a larger context window.",
+                len(full_markdown),
+                budget,
+                path or "<root>",
+            )
+        head_chars = int(budget * 0.6)
+        tail_chars = budget - head_chars - 16
+        return f"{full_markdown[:head_chars]}\n\n[...]\n\n{full_markdown[-tail_chars:]}"
+
+    @staticmethod
+    def _instance_needles(batch_descriptors: list[dict[str, Any]]) -> list[str]:
+        """Folded identifier values usable for locating the instances in text."""
+        needles: list[str] = []
+        for desc in batch_descriptors:
+            for value in (desc.get("ids") or {}).values():
+                needle = _fold_text(str(value)) if value is not None else ""
+                if len(needle) >= _FILL_MENTION_MIN_CHARS and needle not in needles:
+                    needles.append(needle)
+        return needles
 
     def _folded_batch_texts(self, batch_texts: list[str]) -> list[str]:
         """Case-folded batch texts, computed once per run."""
         cached = self._folded_batches
         if cached is None or len(cached) != len(batch_texts):
-            cached = [_fold_text(text) for text in batch_texts]
+            cached = [text.casefold() for text in batch_texts]
             self._folded_batches = cached
         return cached
 
-    def _mention_batch_indexes(
+    def _mention_excerpts(
         self,
-        batch_descriptors: list[dict[str, Any]],
+        needles: list[str],
         batch_texts: list[str],
-        known: set[int],
-    ) -> set[int]:
-        """Batches that mention an instance's identifier beyond where it was found.
+        included: set[int],
+        budget: int,
+    ) -> list[str]:
+        """Short excerpts around identifier mentions outside the included batches.
 
-        Per instance, at most ``_FILL_MENTION_BATCHES_PER_INSTANCE`` additional
-        batches are returned, nearest to its discovery batches first, so a
-        common identifier cannot pull the whole document back in.
+        Mentions in running text or tables come first; mentions that are only a
+        chunk's heading breadcrumb come last. Overlapping excerpts are merged
+        and the total is bounded by ``budget``.
         """
+        if not needles or budget <= 0:
+            return []
         folded = self._folded_batch_texts(batch_texts)
-        extra: set[int] = set()
-        for desc in batch_descriptors:
-            needles = [
-                _fold_text(str(value))
-                for value in (desc.get("ids") or {}).values()
-                if value is not None
-            ]
-            needles = [n for n in needles if len(n) >= _FILL_MENTION_MIN_CHARS]
-            if not needles:
+        half = _FILL_MENTION_EXCERPT_CHARS // 2
+        found: list[tuple[int, int, int, int]] = []  # (is_heading, batch, start, end)
+        for index, text in enumerate(folded):
+            if index in included:
                 continue
-            sources = [
-                i for i in desc.get("_source_batch_indexes") or [] if isinstance(i, int)
-            ] or sorted(known)
-            hits = [
-                index
-                for index, text in enumerate(folded)
-                if index not in known and any(needle in text for needle in needles)
-            ]
-            hits.sort(key=lambda index: (min(abs(index - src) for src in sources), index))
-            extra.update(hits[:_FILL_MENTION_BATCHES_PER_INSTANCE])
-        return extra
+            marker_ends = [m.end() for m in _CHUNK_MARKER.finditer(batch_texts[index])]
+            for needle in needles:
+                position = text.find(needle)
+                while position != -1:
+                    in_heading = any(
+                        0 <= position - end < _FILL_MENTION_HEADING_ZONE_CHARS
+                        for end in marker_ends
+                    )
+                    found.append(
+                        (
+                            int(in_heading),
+                            index,
+                            max(0, position - half),
+                            min(len(text), position + len(needle) + half),
+                        )
+                    )
+                    position = text.find(needle, position + len(needle))
+        found.sort()
+        excerpts: list[str] = []
+        taken: dict[int, list[tuple[int, int]]] = {}
+        used = 0
+        for _heading, index, start, end in found:
+            if any(start < e and s < end for s, e in taken.get(index, [])):
+                continue  # overlaps an excerpt already taken
+            if used + (end - start) > budget:
+                break
+            taken.setdefault(index, []).append((start, end))
+            used += end - start
+            excerpts.append(batch_texts[index][start:end].strip())
+        return excerpts
 
     def _run_one_fill_batch(
         self,
@@ -2517,19 +2745,11 @@ class DenseOrchestrator:
         The result always holds exactly one object per requested instance, in
         request order, so callers can concatenate batches positionally.
         """
-        if len(fill_markdown) > _FILL_CONTEXT_MAX_CHARS:
+        if len(fill_markdown) > self._config.fill_context_max_chars:
+            # Contexts are built to fit; this only guards callers that pass
+            # their own text.
             self._bump("fill_context_truncated")
-            if not self._fill_context_warned:
-                self._fill_context_warned = True
-                logger.warning(
-                    "Fill context for path '%s' is %s chars; only the first %s are sent, so "
-                    "values located later in the document cannot be filled. Use "
-                    "dense_fill_context='scoped' or a model with a larger context window.",
-                    path or "<root>",
-                    len(fill_markdown),
-                    _FILL_CONTEXT_MAX_CHARS,
-                )
-            fill_markdown = fill_markdown[:_FILL_CONTEXT_MAX_CHARS]
+            fill_markdown = fill_markdown[: self._config.fill_context_max_chars]
         # Hoist $defs to the wrapper root: the sub-schema's $ref pointers are
         # root-relative (#/$defs/...), so nesting it unchanged would leave them
         # dangling — invalid JSON schema that grammar-validating providers reject.
@@ -2588,7 +2808,10 @@ class DenseOrchestrator:
         attempts = 1 + (self._config.max_pass_retries if len(descriptors) == 1 else 0)
         items: list[Any] | None = None
         truncated = False
-        for _attempt in range(attempts):
+        shrinks_left = _MAX_FILL_CONTEXT_SHRINKS
+        attempt = 0
+        while attempt < attempts:
+            attempt += 1
             fill_diag: dict[str, Any] = {}
             out = self._llm(
                 prompt=prompt,
@@ -2607,6 +2830,25 @@ class DenseOrchestrator:
                 items = out
             else:
                 items = None
+            if items is None and fill_diag.get("error_kind") == "context_window" and shrinks_left:
+                # The size estimate was too optimistic for this text: keep the
+                # beginning and end, drop the middle, and ask again. Splitting
+                # the instances would resend the same oversized context.
+                shrinks_left -= 1
+                attempt -= 1
+                self._bump("fill_context_shrunk")
+                fill_markdown = self._fit_whole_document(
+                    fill_markdown, int(len(fill_markdown) * _FILL_CONTEXT_SHRINK_FACTOR), path
+                )
+                prompt = get_fill_batch_prompt(
+                    markdown=fill_markdown,
+                    path=path,
+                    spec=spec,
+                    descriptors=descriptors,
+                    input_format=self._config.input_format,
+                    has_reference_fields=has_reference_fields,
+                )
+                continue
             if items is not None:
                 # Usable JSON (possibly salvaged from a truncated response): a
                 # multi-instance batch is split below; a single instance keeps

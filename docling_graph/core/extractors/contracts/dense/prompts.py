@@ -39,8 +39,12 @@ def get_skeleton_batch_prompt(
     semantic_guide: str | None = None,
     input_format: str = "markdown",
     coverage_retry: bool = False,
+    correction_note: str | None = None,
 ) -> dict[str, str]:
     """Build system and user prompts for one skeleton (Phase 1) batch.
+
+    ``correction_note`` is prepended to the batch on a corrective re-ask (the
+    first answer's identifiers were not found in the text).
 
     ``coverage_retry=True`` marks a second-pass batch over document sections
     that produced no entities on the first pass; the prompt says so explicitly
@@ -108,6 +112,8 @@ def get_skeleton_batch_prompt(
         "=== END CATALOG ===\n\n"
         f"[Batch {batch_index + 1}/{total_batches}]\n\n"
     )
+    if correction_note:
+        user_prompt += correction_note
     if coverage_retry:
         user_prompt += (
             "NOTE: These document sections produced no entities on the first "
@@ -130,7 +136,12 @@ def get_skeleton_batch_prompt(
     if global_context:
         user_prompt += f"=== DOCUMENT CONTEXT ===\n{global_context}\n=== END ===\n\n"
     user_prompt += f"=== BATCH DOCUMENT ===\n{batch_markdown}\n=== END ===\n\n"
-    user_prompt += 'List every distinct entity instance in this batch. Return JSON: {"nodes": [...]} with each node having i, path, ids, p, and optionally c.'
+    user_prompt += (
+        'List every distinct entity instance in this batch. Return JSON: {"nodes": [...]} '
+        "with each node having i, path, ids, p, and optionally c. Every node except the root "
+        'MUST carry "p" — the handle of the node it belongs to; listing a child right after '
+        "its parent is not enough."
+    )
     return {"system": system_prompt, "user": user_prompt}
 
 

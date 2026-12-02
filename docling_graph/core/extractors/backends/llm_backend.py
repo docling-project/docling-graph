@@ -33,6 +33,13 @@ from ..gleaning import merge_gleaned_direct, run_gleaning_pass_direct
 
 logger = get_component_logger("LlmBackend", __name__)
 
+# Dense fill context sizing. Reserve: system prompt, instance list and the
+# projected schema. Characters per token is deliberately conservative: prose
+# runs near 4, but DocLang markup and numeric tables measured about 2.4. A call
+# the server still rejects is shrunk and retried by the orchestrator.
+_FILL_PROMPT_RESERVE_TOKENS = 2_500
+_FILL_CONTEXT_CHARS_PER_TOKEN = 2.5
+
 
 def _is_provider_failure(error: ClientError) -> bool:
     """True for transport/credential/capacity failures (``details["error_kind"]``).
@@ -1227,6 +1234,20 @@ class LlmBackend:
             budget = _DEFAULT_MAX_OUTPUT_TOKENS
         return budget
 
+    def _dense_fill_context_chars(self) -> int | None:
+        """Document characters one dense fill call can carry, or None if unknown.
+
+        The model's context window minus its output budget and a reserve for
+        the fill prompt, instance list and schema. Without this a fill whose
+        context is the whole document (the root, or an entity seen in many
+        batches) is simply rejected by the server on long documents.
+        """
+        context_limit = getattr(self.client, "context_limit", None)
+        if not isinstance(context_limit, int) or context_limit <= 0:
+            return None
+        tokens = context_limit - self._estimated_output_token_budget() - _FILL_PROMPT_RESERVE_TOKENS
+        return max(2_000, int(tokens * _FILL_CONTEXT_CHARS_PER_TOKEN))
+
     def _maybe_hint_dense_for_large_direct(self, markdown: str) -> None:
         """Warn (once) when a direct single call cannot plausibly fit its output.
 
@@ -1513,6 +1534,11 @@ class LlmBackend:
             truncated = bool(details.get("truncated")) if isinstance(details, dict) else False
             if _diagnostics_out is not None and truncated:
                 _diagnostics_out["truncated"] = True
+            if _diagnostics_out is not None and isinstance(details, dict):
+                # Lets callers react to the kind of failure (e.g. shrink the
+                # prompt after a context-window rejection).
+                if details.get("error_kind"):
+                    _diagnostics_out["error_kind"] = details["error_kind"]
             if truncated and self._retry_on_truncation and allow_truncation_retry:
                 context_max = call_max_tokens
                 if (
@@ -1709,9 +1735,14 @@ class LlmBackend:
             "" if self._dense_attempt_count == 1 else f"_attempt{self._dense_attempt_count}"
         )
 
+        dense_config = dict(self._dense_config_raw)
+        fill_budget = self._dense_fill_context_chars()
+        if fill_budget is not None:
+            dense_config.setdefault("fill_context_max_chars", fill_budget)
+
         root, run_stats, ledger = run_dense_orchestrator(
             llm_call_fn=_dense_llm,
-            dense_config_raw=self._dense_config_raw,
+            dense_config_raw=dense_config,
             chunks=chunks,
             chunk_metadata=chunk_metadata,
             full_markdown=full_markdown,
