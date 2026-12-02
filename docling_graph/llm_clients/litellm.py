@@ -17,6 +17,7 @@ from ..exceptions import ClientError, ConfigurationError
 from .config import EffectiveModelConfig
 from .response_handler import ResponseHandler
 from .schema_utils import normalize_schema_for_response_format
+from .usage import UsageTracker
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,8 @@ class LiteLLMClient:
         # and a shared dict would attribute one call's truncation flag to another.
         self._thread_state = threading.local()
         self.last_call_diagnostics = {}
+        # Calls and token counts for the lifetime of this client, by call type.
+        self.usage = UsageTracker()
 
         self._setup_client(**kwargs)
         logger.info("%s initialized for model: %s", self.__class__.__name__, self.model)
@@ -100,16 +103,22 @@ class LiteLLMClient:
             "model": self.model,
         }
         messages = self._prepare_messages(prompt)
-        raw_response, metadata = self._call_api(
-            messages,
-            schema_json=schema_json,
-            structured_output=structured_output,
-            response_top_level=response_top_level,
-            response_schema_name=response_schema_name,
-            max_tokens=max_tokens,
-        )
+        try:
+            raw_response, metadata = self._call_api(
+                messages,
+                schema_json=schema_json,
+                structured_output=structured_output,
+                response_top_level=response_top_level,
+                response_schema_name=response_schema_name,
+                max_tokens=max_tokens,
+            )
+        except Exception:
+            self.usage.record(response_schema_name, failed=True)
+            raise
         self.last_call_diagnostics["raw_response"] = raw_response
         truncated = self._check_truncation(metadata)
+        self.usage.record(response_schema_name, metadata.get("usage"), truncated=truncated)
+        self.last_call_diagnostics["usage"] = metadata.get("usage")
         # Record truncation even when partial JSON is recovered, so callers (e.g. the
         # dense orchestrator) can react to dropped content rather than silently keeping it.
         self.last_call_diagnostics["truncated"] = truncated
@@ -179,6 +188,9 @@ class LiteLLMClient:
                     max_tokens=self.max_tokens,
                 )
 
+                # Streamed chunks carry no usage block here: the call is counted,
+                # its tokens are not.
+                self.usage.record(response_schema_name, truncated=truncated)
                 # Update diagnostics
                 self.last_call_diagnostics = {
                     "finish_reason": finish_reason,

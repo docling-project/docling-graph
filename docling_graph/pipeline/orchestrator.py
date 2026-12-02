@@ -174,6 +174,19 @@ class PipelineOrchestrator:
                 dense_stats = getattr(extraction_backend, "last_dense_stats", None)
                 if isinstance(dense_stats, dict) and dense_stats:
                     results["dense"] = dense_stats
+                # Token accounting: what the run cost, by call type.
+                usage_tracker = getattr(getattr(extraction_backend, "client", None), "usage", None)
+                usage_snapshot = getattr(usage_tracker, "snapshot", None)
+                if callable(usage_snapshot):
+                    llm_usage = usage_snapshot()
+                    if isinstance(llm_usage, dict) and llm_usage.get("calls"):
+                        results["llm_usage"] = llm_usage
+                        logger.info(
+                            "LLM usage: %s call(s), %s input + %s output tokens",
+                            llm_usage.get("calls"),
+                            llm_usage.get("prompt_tokens"),
+                            llm_usage.get("completion_tokens"),
+                        )
 
                 metadata = {
                     "pipeline_version": __version__,
