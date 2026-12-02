@@ -34,31 +34,25 @@ This toolkit supports two extraction paths: **local VLM extraction** via Docling
 
 ## Key Capabilities
 
-- **✍🏻 Input formats:** [Docling](https://docling-project.github.io/docling/usage/supported_formats/)’s supported inputs: PDF, images, DocLang, markdown, Office and more.
+- **✍🏻 Ingest:** Any [Docling-supported format](https://docling-project.github.io/docling/usage/supported_formats/) (PDF, images, Office, Markdown) plus [DocLang](https://github.com/doclang-project/doclang), converted locally or on a remote [docling-serve](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/) instance.
 
-- **🧠 Extraction:** [LLM](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/backend-selection/) or [VLM](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/backend-selection/) backends, with [chunking](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/chunking-strategies/) and [processing modes](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/processing-modes/).
+- **🧠 Extract:** [LLM or VLM backends](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/backend-selection/) with [chunking](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/chunking-strategies/), [processing modes](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/processing-modes/) and a [dense](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/dense-extraction/) skeleton-then-flesh mode for complex documents.
 
-- **💎 Graphs:** Pydantic to [NetworkX](https://docling-project.github.io/docling-graph/fundamentals/graph-management/graph-conversion/) directed graphs with stable IDs, edge and [provenance](https://docling-project.github.io/docling-graph/fundamentals/graph-management/provenance/) metadata.
+- **💎 Build:** Pydantic to [NetworkX](https://docling-project.github.io/docling-graph/fundamentals/graph-management/graph-conversion/) directed graphs with stable IDs and deterministic [provenance](https://docling-project.github.io/docling-graph/fundamentals/graph-management/provenance/) (chunk, page, bounding box) at no extra LLM cost.
 
-- **📦 Export:** [CSV](https://docling-project.github.io/docling-graph/fundamentals/graph-management/export-formats/#csv-export), [Cypher](https://docling-project.github.io/docling-graph/fundamentals/graph-management/export-formats/#cypher-export), and other KG-friendly formats.
+- **🔗 Merge:** [Fuse](https://docling-project.github.io/docling-graph/usage/cli/merge-command/) many graphs into one: audited, deterministic, no LLM calls.
 
-- **🔍 Visualization:** [Interactive HTML](https://docling-project.github.io/docling-graph/fundamentals/graph-management/visualization/) and Markdown reports.
+- **📦 Export and inspect:** [CSV, Cypher, JSON](https://docling-project.github.io/docling-graph/fundamentals/graph-management/export-formats/), [interactive HTML](https://docling-project.github.io/docling-graph/fundamentals/graph-management/visualization/) and [debug traces](https://docling-project.github.io/docling-graph/usage/advanced/trace-data-debugging/).
 
-- **🐛 Trace capture:** [Debug exports](https://docling-project.github.io/docling-graph/usage/advanced/trace-data-debugging/) for extraction and fallback diagnostics.
+- **🧩 Generate templates:** [Induce](https://docling-project.github.io/docling-graph/usage/cli/template-command/) Pydantic templates from example documents or compile them from ontologies (OWL, LinkML, JSON Schema).
 
 ### Latest Changes
 
-- **🔗 Graph fusion:** [Merge](https://docling-project.github.io/docling-graph/usage/cli/merge-command/) multiple knowledge graphs into one. Fully audited, deterministic, and no LLM calls.
+- **🪶 Lightweight install:** The base package no longer pulls PyTorch or the Docling models. Local conversion of PDFs, images and Office files is now the [docling extra](https://docling-project.github.io/docling-graph/fundamentals/installation/basic-setup/).
 
-- **🧩 Template generation:** [Generate](https://docling-project.github.io/docling-graph/usage/cli/template-command/) Pydantic templates from example documents or ontologies (OWL/RDFS...).
+- **✨ Reliable dense extraction:** [Fill recovery](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/dense-extraction/) keeps instances a failed call would have dropped, links children to the right parent, fits every call to the model's context window, and reports token usage per run.
 
-- **🦆 DocLang support:** Parse `.dclg`/`.dclx` inputs, and [optionally serialize](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/document-conversion/#llm-input-serialization) document as [DocLang](https://github.com/doclang-project/doclang) for the LLM.
-
-- **📍 Data grounding:** Deterministic [provenance](https://docling-project.github.io/docling-graph/fundamentals/graph-management/provenance/) ledger with bounding-box geometry and no extra LLM calls.
-
-- **✨ Dense extraction:** Advanced [skeleton-then-flesh](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/dense-extraction/) extraction mode for complex documents.
-
-- **🚀 Docling Serve support:** Offload [document conversion](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/) to a remote [docling-serve](https://github.com/docling-project/docling-serve) instance.
+- **🚀 Merging at scale:** [Merge](https://docling-project.github.io/docling-graph/usage/cli/merge-command/) thousands of graphs in one pass, with `--inputs-file`, batched Cypher export and alias detection that stays fast on large corpora.
 
 
 ## Quick Start
@@ -68,6 +62,14 @@ This toolkit supports two extraction paths: **local VLM extraction** via Docling
 - Python 3.10 or higher
 
 ### Installation
+
+> [!WARNING]
+> **Upgrading from 1.9 or earlier:** Docling is now an optional dependency. A plain `pip install docling-graph` only reads already-converted documents (DoclingDocument JSON, DocLang, Markdown, plain text). To process PDFs, images or Office files, do one of the following:
+>
+> - install the local converter: `pip install "docling-graph[docling]"`
+> - or convert on a remote [docling-serve](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/) instance: `docling-graph convert doc.pdf --docling-serve-url http://localhost:5001 ...`
+>
+> Without either, such inputs raise a `ConfigurationError` that names the missing extra.
 
 ```bash
 pip install "docling-graph[docling]"
@@ -114,6 +116,9 @@ docling-graph convert "https://arxiv.org/pdf/2207.02720" \
 
 # Visualize results
 docling-graph inspect outputs
+
+# Merge the graphs of several runs into one
+docling-graph merge outputs/run_a outputs/run_b -o merged/
 ```
 
 #### Python API - Default Behavior
@@ -192,7 +197,7 @@ docling-graph template from-docs invoice1.pdf invoice2.pdf \
     --trial-run
 ```
 
-The documents are converted with Docling, then LLM passes propose classes, fields, and relationships **as structured data** — a deterministic renderer turns that into the Python module, so no LLM ever writes code. Candidates are filtered by deterministic gates (every identity example must appear verbatim in the source) and merged across documents. `--trial-run` then runs a real extraction on the first document and prints an advisory quality report.
+The documents are converted with Docling, then LLM passes propose classes, fields, and relationships **as structured data** — a deterministic renderer turns that into the Python module, so no LLM ever writes code. Candidates are filtered by deterministic gates (identity examples, enum members and evidence quotes must appear verbatim in the source) and merged across documents, which share one vocabulary so the same concept gets the same name everywhere. `--trial-run` then runs a real extraction on the first document and prints an advisory quality report.
 
 Each generator also writes an editable SPEC YAML next to the template (`templates/invoices.spec.yaml`). Rename an edge or flip an entity to a component with a one-line YAML edit and re-render, rather than hand-patching generated code:
 
@@ -253,7 +258,7 @@ git clone https://github.com/docling-project/docling-graph
 cd docling-graph
 
 # Install with dev dependencies
-uv sync --extra dev
+uv sync --all-extras --dev
 
 # Run Execute pre-commit checks
 uv run pre-commit run --all-files
