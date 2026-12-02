@@ -224,11 +224,15 @@ def get_fill_batch_prompt(
     path: str,
     spec: NodeSpec,
     descriptors: list[dict[str, Any]],
-    projected_schema_json: str,
     input_format: str = "markdown",
     has_reference_fields: bool = False,
 ) -> dict[str, str]:
     """Build system and user prompts for one fill (Phase 2) batch.
+
+    The JSON schema is deliberately NOT embedded here: it is passed to the LLM
+    call as ``schema_json`` and presented to the model by that layer (appended
+    as the TARGET SCHEMA block in prompt-schema mode, or enforced by the API in
+    structured-output mode). Embedding it as well sent every fill schema twice.
 
     ``has_reference_fields=True`` adds the per-instance membership rule for
     id-only reference lists (such paths are filled one instance per call, so
@@ -270,10 +274,8 @@ def get_fill_batch_prompt(
         f"=== NODE PATH: {path} ({spec.node_type}) ===\n"
         f"Instance identifiers to fill ({n} instances):\n"
         f"{instances_preview}\n\n"
-        "=== SCHEMA (fill all fields per instance) ===\n"
-        f"{projected_schema_json}\n"
-        "=== END SCHEMA ===\n\n"
-        'Return JSON: {"items": [<filled object 1>, <filled object 2>, ...]} with one object per instance in the exact order listed above.'
+        'Return JSON: {"items": [<filled object 1>, <filled object 2>, ...]} with one object per instance in the exact order listed above. '
+        'Each object in "items" must fill every field of the item schema defined in the target schema.'
     )
     return {"system": system_prompt, "user": user_prompt}
 

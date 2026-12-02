@@ -1396,6 +1396,14 @@ class DenseOrchestratorConfig:
 
 
 class DenseOrchestrator:
+    """Two-phase dense extraction: skeleton discovery, then per-path fill.
+
+    ``llm_call_fn(prompt=..., schema_json=..., ...)`` owns schema presentation:
+    the prompts built here never embed the output schema, so the callable must
+    either append ``schema_json`` to the prompt or enforce it through the
+    provider's structured-output API.
+    """
+
     def __init__(
         self,
         *,
@@ -2362,7 +2370,6 @@ class DenseOrchestrator:
             path=path,
             spec=spec,
             descriptors=batch_descriptors,
-            projected_schema_json=sub_schema,
             input_format=self._config.input_format,
             has_reference_fields=path_has_reference_fields(self._template, spec),
         )

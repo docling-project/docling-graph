@@ -155,7 +155,6 @@ def test_fill_prompt_lists_every_instance_id():
         path="items[]",
         spec=spec,
         descriptors=descriptors,
-        projected_schema_json="{}",
     )
     user = prompt["user"]
     for i in range(7):
@@ -179,9 +178,7 @@ def test_prompts_contain_no_internal_fix_labels():
         allowed_paths=[""],
     )
     spec = NodeSpec(path="", node_type="Root")
-    fill = get_fill_batch_prompt(
-        markdown="doc", path="", spec=spec, descriptors=[{"ids": {}}], projected_schema_json="{}"
-    )
+    fill = get_fill_batch_prompt(markdown="doc", path="", spec=spec, descriptors=[{"ids": {}}])
     for text in (skeleton["system"], skeleton["user"], fill["system"], fill["user"]):
         assert "Fix 1." not in text and "Fix 2." not in text
 
@@ -191,9 +188,7 @@ def test_fill_prompt_includes_precision_primitives():
     from docling_graph.core.extractors.contracts.dense.prompts import get_fill_batch_prompt
 
     spec = NodeSpec(path="", node_type="Root")
-    prompt = get_fill_batch_prompt(
-        markdown="doc", path="", spec=spec, descriptors=[{"ids": {}}], projected_schema_json="{}"
-    )
+    prompt = get_fill_batch_prompt(markdown="doc", path="", spec=spec, descriptors=[{"ids": {}}])
     system = prompt["system"]
     assert "digit-for-digit" in system
     assert "never compute" in system
@@ -445,7 +440,6 @@ def test_fill_prompt_membership_rule_only_for_reference_paths():
         path="offres[]",
         spec=spec,
         descriptors=[{"ids": {"nom": "A"}}],
-        projected_schema_json="{}",
         has_reference_fields=True,
     )
     without = get_fill_batch_prompt(
@@ -453,7 +447,6 @@ def test_fill_prompt_membership_rule_only_for_reference_paths():
         path="offres[]",
         spec=spec,
         descriptors=[{"ids": {"nom": "A"}}],
-        projected_schema_json="{}",
     )
     assert "THIS specific instance" in with_refs["system"]
     assert "THIS specific instance" not in without["system"]
@@ -471,6 +464,20 @@ def test_fill_prompt_states_derivable_summary_rule():
         path="exclusions[]",
         spec=spec,
         descriptors=[{"ids": {"id": "x"}}],
-        projected_schema_json="{}",
     )
     assert "derivable from a longer sibling field" in prompt["system"]
+
+
+def test_fill_prompt_does_not_embed_the_schema():
+    """The schema travels as schema_json; embedding it too sent it twice."""
+    import inspect
+
+    from docling_graph.core.extractors.contracts.dense.prompts import get_fill_batch_prompt
+
+    assert "projected_schema_json" not in inspect.signature(get_fill_batch_prompt).parameters
+    spec = NodeSpec(path="items[]", node_type="Item", id_fields=["id"])
+    prompt = get_fill_batch_prompt(
+        markdown="doc", path="items[]", spec=spec, descriptors=[{"ids": {"id": "x"}}]
+    )
+    assert "=== SCHEMA" not in prompt["user"]
+    assert "target schema" in prompt["user"]

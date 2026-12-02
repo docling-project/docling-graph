@@ -323,11 +323,61 @@ def _reference_projection(
     return out
 
 
+_DEFS_REF_PREFIX = "#/$defs/"
+
+
+def _collect_def_refs(node: Any, found: set[str]) -> None:
+    """Collect the names of every ``#/$defs/<name>`` reference below ``node``."""
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith(_DEFS_REF_PREFIX):
+            found.add(ref[len(_DEFS_REF_PREFIX) :])
+        for value in node.values():
+            _collect_def_refs(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            _collect_def_refs(value, found)
+
+
+def prune_unreferenced_defs(schema: dict[str, Any]) -> dict[str, Any]:
+    """Drop ``$defs`` entries no longer reachable from the schema body.
+
+    Projecting a fill schema removes the child-entity properties but Pydantic's
+    ``$defs`` still carries the full definition of every one of those children
+    (and their descendants). Left in place they dominate the prompt — tens of
+    thousands of characters for a path whose own fields need a few hundred —
+    and show the model entities it is explicitly not supposed to fill.
+    Reachability is transitive: a kept definition keeps what it references.
+    """
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict) or not defs:
+        return schema
+    reachable: set[str] = set()
+    pending: set[str] = set()
+    _collect_def_refs({k: v for k, v in schema.items() if k != "$defs"}, pending)
+    while pending:
+        name = pending.pop()
+        if name in reachable or name not in defs:
+            continue
+        reachable.add(name)
+        nested: set[str] = set()
+        _collect_def_refs(defs[name], nested)
+        pending |= nested - reachable
+    pruned = dict(schema)
+    kept = {name: definition for name, definition in defs.items() if name in reachable}
+    if kept:
+        pruned["$defs"] = kept
+    else:
+        pruned.pop("$defs", None)
+    return pruned
+
+
 def build_projected_fill_schema(
     template: type[BaseModel], spec: NodeSpec, catalog: NodeCatalog
 ) -> str:
     """Return JSON schema for filling one path: the model schema minus nested
-    child path fields, with reference fields projected down to identity only."""
+    child path fields, with reference fields projected down to identity only
+    and ``$defs`` pruned to what the remaining fields still reference."""
     model = get_model_for_path(template, spec.path)
     if model is None:
         return "{}"
@@ -355,7 +405,7 @@ def build_projected_fill_schema(
     schema["properties"] = keep_props
     if isinstance(schema.get("required"), list):
         schema["required"] = [k for k in schema["required"] if k in keep_props]
-    return json.dumps(schema, indent=2)
+    return json.dumps(prune_unreferenced_defs(schema), indent=2)
 
 
 def path_has_reference_fields(template: type[BaseModel], spec: NodeSpec) -> bool:
