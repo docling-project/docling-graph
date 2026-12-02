@@ -12,10 +12,11 @@ is left-associative under input order and deliberately NOT commutative
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Literal, Sequence, TypeAlias
+from typing import Any, Callable, Literal, Mapping, Sequence, TypeAlias
 
 import networkx as nx
 from pydantic import BaseModel, Field
@@ -136,6 +137,46 @@ def _advisory_similarity(keep_display: str, merge_displays: list[str]) -> float 
         return None
     best = max(float(fuzz.token_sort_ratio(keep_display, d)) for d in merge_displays)
     return round(best / 100.0, 4)
+
+
+# Cross-document split: how many already-known instances of an ID a colliding
+# occurrence is compared against (besides an exact-content match, which is
+# found by index). Bounds the work for weakly identified classes.
+_SPLIT_VARIANT_SCAN_LIMIT = 8
+_SIGNATURE_SKIP_ATTRS = frozenset(
+    {"id", "label", "type", "skolem_document_id", "merged_from", "merged_aliases"}
+)
+
+
+def _content_signature(attrs: Mapping[str, Any], skip: frozenset[str] = frozenset()) -> str:
+    """Hash of a node's non-empty scalar content, for exact-match variant lookup.
+
+    ``skip`` holds fields that never conflict (the policy's sentence-combined
+    fields), so two occurrences differing only there share a signature.
+    """
+    content = sorted(
+        (str(key), repr(value))
+        for key, value in attrs.items()
+        if key not in _SIGNATURE_SKIP_ATTRS
+        and key not in skip
+        and not str(key).startswith("__")
+        and value is not None
+        and not isinstance(value, list | dict)
+        and value != ""
+    )
+    return hashlib.blake2b(repr(content).encode()).hexdigest()[:16]
+
+
+# A class whose colliding IDs carry (almost) as many distinct contents as
+# occurrences has an identity that is only locally unique — line numbers,
+# positions, step indexes. Above this ratio of distinct contents to occurrences
+# its split-off instances are never joined across documents: two unrelated
+# invoices' "line 3" are different instances even when their values agree.
+_WEAK_IDENTITY_DISTINCT_RATIO = 0.75
+# Only the first occurrences of each ID are sampled: over thousands of
+# documents even unrelated instances start sharing contents by coincidence,
+# which would make a weak identity look reliable as the corpus grows.
+_WEAK_IDENTITY_SAMPLE = 20
 
 
 class GraphMerger:
@@ -501,7 +542,12 @@ class GraphMerger:
 
         A both-roots collision has itself as its scope on both sides, so the
         shared-scope carve-out defers it to the root-collision policy above.
-        The later input's node is renamed ``<id>__doc_<document_id[:8]>``
+        A colliding occurrence is compared with every instance the ID has
+        already been resolved to — the original and each earlier split — and
+        joins the first one it is compatible with, so documents that agree
+        with each other end up on ONE node whichever of them came first.
+        Only an occurrence compatible with none of them is split off: its
+        node is renamed ``<id>__doc_<document_id[:8]>``
         (``__src_<index>`` without a ledger) and stamped with
         ``skolem_document_id`` so re-keying on a future re-merge does not
         silently re-fuse the pair (same mechanism as root skolemization).
@@ -511,64 +557,127 @@ class GraphMerger:
             {str(node) for node in item.graph.nodes if item.graph.in_degree(node) == 0}
             for item in self.inputs
         ]
-        first_owner: dict[str, _LoadedInput] = {}
+        # Every instance an ID has been resolved to so far, in creation order:
+        # the first occurrence under the ID itself, then one entry per split.
+        # A later occurrence is compared against ALL of them and joins the
+        # first one it is compatible with. Comparing only against the first
+        # owner minted a fresh split for every later document that disagreed
+        # with it — N documents agreeing with each other but not with the
+        # first became N nodes instead of one.
+        variants: dict[str, list[tuple[str, _LoadedInput]]] = {}
+        # original ID -> content signature -> position in ``variants[ID]``.
+        signatures: dict[str, dict[str, int]] = {}
+        skip_fields = frozenset(self.policy.combine_fields)
+        weak_classes = self._weak_identity_classes(skip_fields)
         for item in self.inputs:
-            collisions: list[tuple[str, _LoadedInput, list[str], str]] = []
+            # (key, [(variant id, owner, conflicting fields)], class)
+            collisions: list[tuple[str, list[tuple[str, _LoadedInput, list[str]]], str]] = []
             for node_id in item.graph.nodes:
                 key = str(node_id)
-                owner = first_owner.get(key)
-                if owner is None:
+                known = variants.get(key)
+                if not known:
                     continue
-                owner_scope = self._root_scope(owner.graph, key, roots_by_input[owner.index])
                 item_scope = self._root_scope(item.graph, key, roots_by_input[item.index])
-                if owner_scope & item_scope:
-                    continue
-                conflicts = conflicting_scalar_fields(
-                    owner.graph.nodes[key], item.graph.nodes[key], self.policy
-                )
-                cls = str(item.graph.nodes[key].get("__class__") or "")
-                collisions.append((key, owner, conflicts, cls))
-            # Conflict contagion: the first conflicting collision of each
-            # (owner input, class) group condemns the whole group.
-            trigger_by_group: dict[tuple[int, str], str] = {}
-            for key, owner, conflicts, cls in collisions:
-                if conflicts and cls:
-                    trigger_by_group.setdefault((owner.index, cls), key)
-            renames: dict[str, str] = {}
-            for key, owner, conflicts, cls in collisions:
-                trigger = trigger_by_group.get((owner.index, cls)) if cls else None
-                if not conflicts and trigger is None:
+                first_id, first_owner = known[0]
+                if self._root_scope(
+                    first_owner.graph, first_id, roots_by_input[first_owner.index]
+                ) & (item_scope):
                     continue
                 attrs = item.graph.nodes[key]
-                if item.document_id:
-                    stamp, new_id = item.document_id, f"{key}__doc_{item.document_id[:8]}"
+                # Weakly identified classes (line numbers, positions) collect
+                # one variant per document, so scanning all of them would be
+                # quadratic. Candidates are: the original, the variant with
+                # identical content (index lookup), and the earliest few
+                # others for fill-empty-compatible matches.
+                candidates = known[:_SPLIT_VARIANT_SCAN_LIMIT]
+                same_content = signatures.get(key, {}).get(_content_signature(attrs, skip_fields))
+                if same_content is not None and same_content >= _SPLIT_VARIANT_SCAN_LIMIT:
+                    candidates = [*candidates, known[same_content]]
+                compared = [
+                    (
+                        variant_id,
+                        owner,
+                        conflicting_scalar_fields(
+                            owner.graph.nodes[variant_id], attrs, self.policy
+                        ),
+                    )
+                    for variant_id, owner in candidates
+                ]
+                collisions.append((key, compared, str(attrs.get("__class__") or "")))
+            # Conflict contagion: one conflicting collision of class C against
+            # an owner input condemns every C-collision with that input.
+            trigger_by_group: dict[tuple[int, str], str] = {}
+            for key, compared, cls in collisions:
+                for _variant_id, owner, conflicts in compared:
+                    if conflicts and cls:
+                        trigger_by_group.setdefault((owner.index, cls), key)
+            renames: dict[str, str] = {}
+            created: list[tuple[str, str]] = []
+            for key, compared, cls in collisions:
+                target: str | None = None
+                # Only the original is a join target for weakly identified
+                # classes; their splits stay one per document.
+                joinable = compared[:1] if cls in weak_classes else compared
+                for variant_id, owner, conflicts in joinable:
+                    if not conflicts and (owner.index, cls) not in trigger_by_group:
+                        target = variant_id
+                        break
+                if target == key:
+                    continue  # compatible with the original: folds by identity
+                attrs = item.graph.nodes[key]
+                _first_id, first_owner, first_conflicts = compared[0]
+                trigger = trigger_by_group.get((first_owner.index, cls)) if cls else None
+                if target is not None:
+                    # Same instance as an existing split: join it instead of
+                    # minting another node for the same content.
+                    owner_attrs = next(
+                        owner.graph.nodes[variant_id]
+                        for variant_id, owner, _c in compared
+                        if variant_id == target
+                    )
+                    attrs["skolem_document_id"] = owner_attrs.get("skolem_document_id")
+                    new_id = target
                 else:
-                    stamp, new_id = f"input-{item.index}", f"{key}__src_{item.index}"
-                attrs["skolem_document_id"] = stamp
+                    if item.document_id:
+                        stamp, new_id = item.document_id, f"{key}__doc_{item.document_id[:8]}"
+                    else:
+                        stamp, new_id = f"input-{item.index}", f"{key}__src_{item.index}"
+                    attrs["skolem_document_id"] = stamp
+                    created.append((key, new_id))
                 renames[key] = new_id
                 record: dict[str, Any] = {
                     "original_id": key,
                     "split_id": new_id,
                     "class": cls,
-                    "conflicting_fields": conflicts,
-                    "reason": "field-conflict" if conflicts else "same-class-conflict",
+                    "conflicting_fields": first_conflicts,
+                    "reason": "field-conflict" if first_conflicts else "same-class-conflict",
                     "document_id": item.document_id,
                     "source": item.source,
-                    "collided_with": owner.source,
+                    "collided_with": first_owner.source,
                 }
-                if not conflicts:
+                if target is not None:
+                    record["joined_existing_split"] = True
+                if not first_conflicts:
                     record["triggered_by"] = trigger
                 self.report.cross_document_splits.append(record)
-                if conflicts:
+                if target is not None:
+                    logger.info(
+                        "Cross-document split: %s in %s matches the instance already split "
+                        "off as %s; joined it",
+                        key,
+                        item.source,
+                        new_id,
+                    )
+                elif first_conflicts:
                     logger.warning(
                         "Cross-document split: %s in %s collides with %s but the inputs "
                         "share no root and %d field(s) conflict (%s) — folded IDs from "
                         "unrelated documents describe different instances; renamed to %s",
                         key,
                         item.source,
-                        owner.source,
-                        len(conflicts),
-                        ", ".join(conflicts),
+                        first_owner.source,
+                        len(first_conflicts),
+                        ", ".join(first_conflicts),
                         new_id,
                     )
                 else:
@@ -579,7 +688,7 @@ class GraphMerger:
                         "under-determine instances across these documents; renamed to %s",
                         key,
                         item.source,
-                        owner.source,
+                        first_owner.source,
                         trigger,
                         cls,
                         new_id,
@@ -592,8 +701,53 @@ class GraphMerger:
                     if old_id in roots:
                         roots.discard(old_id)
                         roots.add(new_id)
-            for node_id in item.graph.nodes:
-                first_owner.setdefault(str(node_id), item)
+            for original_id, new_id in created:
+                signatures.setdefault(original_id, {}).setdefault(
+                    _content_signature(item.graph.nodes[new_id], skip_fields),
+                    len(variants[original_id]),
+                )
+                variants[original_id].append((new_id, item))
+            for node_id, node_attrs in item.graph.nodes(data=True):
+                node_key = str(node_id)
+                if node_key not in variants:
+                    variants[node_key] = [(node_key, item)]
+                    signatures.setdefault(node_key, {})[
+                        _content_signature(node_attrs, skip_fields)
+                    ] = 0
+
+    def _weak_identity_classes(self, skip_fields: frozenset[str]) -> set[str]:
+        """Classes whose IDs do not determine the instance across inputs.
+
+        Measured over the whole merge, per class: among IDs that occur in more
+        than one input, the ratio of distinct contents to occurrences. A shared
+        entity (a Party named in many invoices) shows few distinct contents
+        over many occurrences; a locally identified one (line 1 of every
+        invoice) shows a different content almost every time. Each ID
+        contributes its first ``_WEAK_IDENTITY_SAMPLE`` occurrences.
+        """
+        seen: dict[str, tuple[str, set[str], int]] = {}
+        for item in self.inputs:
+            for node_id, attrs in item.graph.nodes(data=True):
+                key = str(node_id)
+                entry = seen.get(key)
+                signature = _content_signature(attrs, skip_fields)
+                if entry is None:
+                    seen[key] = (str(attrs.get("__class__") or ""), {signature}, 1)
+                elif entry[2] < _WEAK_IDENTITY_SAMPLE:
+                    entry[1].add(signature)
+                    seen[key] = (entry[0], entry[1], entry[2] + 1)
+        distinct: dict[str, int] = {}
+        occurrences: dict[str, int] = {}
+        for cls, contents, count in seen.values():
+            if count < 2 or not cls:
+                continue
+            distinct[cls] = distinct.get(cls, 0) + len(contents)
+            occurrences[cls] = occurrences.get(cls, 0) + count
+        return {
+            cls
+            for cls, total in occurrences.items()
+            if distinct[cls] / total > _WEAK_IDENTITY_DISTINCT_RATIO
+        }
 
     def _source_tag(self, position: int) -> str:
         return self.inputs[position].source
