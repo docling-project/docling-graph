@@ -623,3 +623,31 @@ def test_last_call_diagnostics_are_per_thread(mock_litellm):
         t.join(timeout=10)
 
     assert seen == {111: True, 222: False}
+
+
+@patch("docling_graph.llm_clients.litellm.litellm")
+def test_client_records_token_usage_per_call_type(mock_litellm):
+    mock_litellm.get_supported_openai_params.return_value = None
+    mock_litellm.completion.return_value = {
+        "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 120, "completion_tokens": 30},
+    }
+    client = LiteLLMClient(model_config=_make_effective_config())
+
+    client.get_json_response(
+        prompt="Extract",
+        schema_json="{}",
+        structured_output=False,
+        response_schema_name="dense_fill",
+    )
+    mock_litellm.completion.side_effect = RuntimeError("connection reset")
+    with pytest.raises(ClientError):
+        client.get_json_response(prompt="Extract", schema_json="{}", structured_output=False)
+
+    snap = client.usage.snapshot()
+    assert snap["calls"] == 2
+    assert snap["prompt_tokens"] == 120
+    assert snap["completion_tokens"] == 30
+    assert snap["truncated_calls"] == 1
+    assert snap["failed_calls"] == 1
+    assert snap["by_call_type"]["dense_fill"]["prompt_tokens"] == 120
