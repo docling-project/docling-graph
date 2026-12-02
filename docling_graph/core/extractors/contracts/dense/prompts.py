@@ -92,12 +92,22 @@ def get_skeleton_batch_prompt(
         "7. When identifying container nodes (nodes that have children with identity fields, e.g. Dataset with Curves), create separate instances if the contained data comes from distinct sources (e.g. different Figure numbers, different Tables) or represents distinct conditions. If child identifiers differ (e.g. Figure 2a vs Figure 7c), create separate parent instances so each logical group has its own container.\n"
         "8. Keep entities that play different roles distinct even when described together, and use an entity's actual name as its identity, never surrounding text such as address fragments.\n"
         "9. When several catalog paths could host an instance, choose the path whose description "
-        "(see SEMANTIC FIELD GUIDANCE) matches the text; never place an instance at a path whose "
+        "(given with each CATALOG entry) matches the text; never place an instance at a path whose "
         "description does not fit it, and never invent instances for paths the text does not mention.\n"
         '10. Each node names exactly ONE entity. NEVER join two entity names into a single id (e.g. "Guarantee X, Offer Y" from a table row and column): a table cell linking two entities is a RELATIONSHIP between existing nodes, not a new entity — relationships are captured in a later phase. When a table cross-references entities, emit each row entity and each column entity once.'
         f"{rule11_nested_parent}"
     )
-    user_prompt = f"[Batch {batch_index + 1}/{total_batches}]\n\n"
+    # Static content first: the catalog is identical for every batch of a run
+    # (and across runs of the same template), so together with the system
+    # prompt it forms a stable prefix that provider prompt caches can reuse.
+    # The semantic guide repeats each catalog line and adds its description, so
+    # when present it IS the catalog — sending both listed every path twice.
+    user_prompt = (
+        "=== CATALOG (use only these paths) ===\n"
+        f"{semantic_guide or catalog_block}\n"
+        "=== END CATALOG ===\n\n"
+        f"[Batch {batch_index + 1}/{total_batches}]\n\n"
+    )
     if coverage_retry:
         user_prompt += (
             "NOTE: These document sections produced no entities on the first "
@@ -119,16 +129,7 @@ def get_skeleton_batch_prompt(
         )
     if global_context:
         user_prompt += f"=== DOCUMENT CONTEXT ===\n{global_context}\n=== END ===\n\n"
-    user_prompt += (
-        "=== BATCH DOCUMENT ===\n"
-        f"{batch_markdown}\n"
-        "=== END ===\n\n"
-        "=== CATALOG (use only these paths) ===\n"
-        f"{catalog_block}\n"
-        "=== END CATALOG ===\n\n"
-    )
-    if semantic_guide:
-        user_prompt += f"=== SEMANTIC FIELD GUIDANCE ===\n{semantic_guide}\n=== END ===\n\n"
+    user_prompt += f"=== BATCH DOCUMENT ===\n{batch_markdown}\n=== END ===\n\n"
     user_prompt += 'List every distinct entity instance in this batch. Return JSON: {"nodes": [...]} with each node having i, path, ids, p, and optionally c.'
     return {"system": system_prompt, "user": user_prompt}
 
@@ -269,7 +270,7 @@ def get_fill_batch_prompt(
     )
     user_prompt = (
         "=== DOCUMENT ===\n"
-        f"{markdown[:120000]}\n"
+        f"{markdown}\n"
         "=== END ===\n\n"
         f"=== NODE PATH: {path} ({spec.node_type}) ===\n"
         f"Instance identifiers to fill ({n} instances):\n"

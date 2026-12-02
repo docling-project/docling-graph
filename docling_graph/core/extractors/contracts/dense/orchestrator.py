@@ -98,6 +98,24 @@ _OVER_DISCOVERY_WARN_FACTOR = 5.0
 # splits a single path's instances into sub-batches of this size.
 _RECONCILE_MAX_INSTANCES_PER_CALL = 100
 
+# Fill batches are halved on failure/truncation at most this many times before
+# the remaining instances are kept id-only (the fill cap is small, so two
+# halvings already isolate a single instance).
+_MAX_FILL_SPLIT_DEPTH = 3
+
+# Hard ceiling on the document text sent with one fill call. A longer context is
+# cut at this length — counted and logged, never silent.
+_FILL_CONTEXT_MAX_CHARS = 120_000
+
+# Scoped fill context: besides the batches where an instance was discovered, add
+# up to this many batches (nearest first) whose text mentions one of its
+# identifier values. Sequential skeleton runs tell the model NOT to re-emit
+# known entities, so later mentions — where an entity's details often live —
+# are otherwise invisible to its fill call.
+_FILL_MENTION_BATCHES_PER_INSTANCE = 4
+# Identifier values shorter than this are too common to locate mentions with.
+_FILL_MENTION_MIN_CHARS = 4
+
 # Id fields whose name promises a numeric/code identifier (document_number, ref_no,
 # invoice number...). On sparse documents a small model, lacking a real number,
 # often grabs a prominent brand/title string for these — a mis-capture the fill
@@ -181,6 +199,15 @@ def strip_mislabeled_root_ids(
             if text and not any(ch.isdigit() for ch in text) and len(text.split()) >= 2:
                 ids.pop(field_name, None)
     return nodes
+
+
+def _ids_sort_text(ids: dict[str, Any]) -> str:
+    """Canonical text of an identifier set, for similarity-adjacent ordering."""
+    return "|".join(
+        canonicalize_identity_for_dedup(str(field), value)
+        for field, value in sorted(ids.items(), key=lambda kv: str(kv[0]))
+        if value is not None
+    )
 
 
 def _reference_handle_prompt(
@@ -373,10 +400,11 @@ def merge_skeleton_batches(
     The union of source *batches* is kept so Phase 2 can scope its fill context
     to the document regions where the node was observed. The observed *chunk*
     set, by contrast, keeps only the FIRST batch that emitted the node — its
-    genuine reading. Sequential mode re-emits every already-found node in every
-    later batch (the ``already_found`` prompt echo), so accumulating chunks
-    across re-emissions would smear a node across the whole document. The
-    verbatim scan restores any true multi-location grounding deterministically.
+    genuine reading: a later re-emission (parallel batches each see the entity
+    afresh; sequential ones occasionally echo the ``already_found`` list
+    despite being told not to) would smear a node across the whole document.
+    The verbatim scan restores any true multi-location grounding
+    deterministically, and the fill phase locates later mentions itself.
 
     The root (path "") is a singleton by definition: batches routinely emit it
     with paraphrased identifier values (e.g. title variants), so all root nodes
@@ -1309,6 +1337,53 @@ def _is_usable_id_value(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def align_filled_items(
+    items: list[Any],
+    descriptors: list[dict[str, Any]],
+    path: str,
+    spec: NodeSpec,
+) -> tuple[list[dict[str, Any]], int]:
+    """Match a fill response to the requested instances by identity, then position.
+
+    The response is asked for in request order, but models skip, reorder or
+    append instances. Matching purely by position then shifts every later
+    object onto the wrong instance — its values, its parent link, everything.
+    Each returned object is therefore matched to the requested instance whose
+    identity it echoes; only objects that echo no requested identity fall back
+    to the remaining slots, in order. Instances the response did not cover get
+    an empty object (their ids are restored by ``_sanitize_filled``).
+
+    Returns ``(aligned, moved)`` where ``aligned`` has exactly one object per
+    descriptor and ``moved`` counts objects placed somewhere other than their
+    response position.
+    """
+    slots: list[dict[str, Any] | None] = [None] * len(descriptors)
+    slots_by_key: dict[tuple[Any, ...], list[int]] = {}
+    for index, desc in enumerate(descriptors):
+        key = _canonical_lookup_key(path, spec, desc.get("ids") or {})
+        if key[1]:
+            slots_by_key.setdefault(key, []).append(index)
+
+    unmatched: list[tuple[int, dict[str, Any]]] = []
+    moved = 0
+    for position, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        key = _canonical_lookup_key(path, spec, {f: item.get(f) for f in spec.id_fields})
+        target = next((i for i in slots_by_key.get(key, ()) if slots[i] is None), None)
+        if target is None:
+            unmatched.append((position, item))
+            continue
+        slots[target] = item
+        moved += int(target != position)
+
+    free = [index for index, slot in enumerate(slots) if slot is None]
+    for (position, item), target in zip(unmatched, free, strict=False):
+        slots[target] = item
+        moved += int(target != position)
+    return [slot if slot is not None else {} for slot in slots], moved
+
+
 def _sanitize_filled(
     items: list[Any],
     descriptors: list[dict[str, Any]],
@@ -1346,7 +1421,7 @@ class DenseOrchestratorConfig:
     """
 
     max_pass_retries: int = 1
-    skeleton_batch_tokens: int = 1024
+    skeleton_batch_tokens: int = 2048
     fill_nodes_cap: int = 5
     parallel_workers: int = 4
     # "scoped": fill prompts only include the skeleton batches where the node was
@@ -1445,6 +1520,8 @@ class DenseOrchestrator:
         # only as the terminal fallback for a single chunk that keeps truncating.
         self._shallow_built = False
         self._shallow_artifacts: tuple[str, str | None, set[str], str, list[str]] | None = None
+        self._folded_batches: list[str] | None = None
+        self._fill_context_warned = False
 
     def _bump(self, counter: str, count: int = 1) -> None:
         with self._counter_lock:
@@ -1785,21 +1862,34 @@ class DenseOrchestrator:
         # merges across paths) and sub-batch a large path. Merge-group indices are
         # per-path over the FULL skeleton, so each sub-call's response indices are
         # rebased by the sub-batch's offset before being applied together.
-        call_specs: list[tuple[dict[str, list[dict[str, Any]]], dict[str, int]]]
+        # Above the threshold a path is windowed. Windows follow the identifiers'
+        # sorted canonical text rather than discovery order, so near-identical
+        # names — the alias candidates — land in the same call; in discovery
+        # order two aliases found far apart were never compared at all. Each
+        # call carries the map from its local numbering back to per-path
+        # skeleton order.
+        call_specs: list[tuple[dict[str, list[dict[str, Any]]], dict[str, list[int]]]]
         if total_instances <= _RECONCILE_MAX_INSTANCES_PER_CALL:
-            call_specs = [(instances_by_path, dict.fromkeys(instances_by_path, 0))]
+            call_specs = [
+                (
+                    instances_by_path,
+                    {path: list(range(len(ids))) for path, ids in instances_by_path.items()},
+                )
+            ]
         else:
             call_specs = []
             for path, ids_list in instances_by_path.items():
-                for offset in range(0, len(ids_list), _RECONCILE_MAX_INSTANCES_PER_CALL):
-                    sub = ids_list[offset : offset + _RECONCILE_MAX_INSTANCES_PER_CALL]
-                    if len(sub) >= 2:
-                        call_specs.append(({path: sub}, {path: offset}))
+                sort_texts = [_ids_sort_text(ids) for ids in ids_list]
+                order = sorted(range(len(ids_list)), key=lambda i: (sort_texts[i], i))
+                for offset in range(0, len(order), _RECONCILE_MAX_INSTANCES_PER_CALL):
+                    window = order[offset : offset + _RECONCILE_MAX_INSTANCES_PER_CALL]
+                    if len(window) >= 2:
+                        call_specs.append(({path: [ids_list[i] for i in window]}, {path: window}))
 
         all_merges: list[dict[str, Any]] = []
         candidate_total = 0
         empty_large: list[tuple[str, int]] = []
-        for subset, offsets in call_specs:
+        for subset, index_maps in call_specs:
             candidates = propose_containment_groups(subset)
             candidate_total += len(candidates)
             prompt = get_skeleton_reconciliation_prompt(subset, candidate_groups=candidates)
@@ -1818,21 +1908,27 @@ class DenseOrchestrator:
                     if len(ids_list) >= _RECONCILE_MAX_INSTANCES_PER_CALL:
                         empty_large.append((path, len(ids_list)))
                 continue
-            # Rebase the response's per-subset indices to per-path skeleton order.
+            # Map the response's per-call numbers back to per-path skeleton order.
             for merge in merges:
                 if not isinstance(merge, dict):
                     continue
                 path = merge.get("path")
-                off = offsets.get(path, 0) if isinstance(path, str) else 0
+                index_map = index_maps.get(path) if isinstance(path, str) else None
                 keep = merge.get("keep")
                 members = merge.get("merge")
-                if not isinstance(keep, int) or not isinstance(members, list):
+                if index_map is None or not isinstance(keep, int) or not isinstance(members, list):
+                    continue
+                if not 0 <= keep < len(index_map):
                     continue
                 all_merges.append(
                     {
                         "path": path,
-                        "keep": keep + off,
-                        "merge": [m + off for m in members if isinstance(m, int)],
+                        "keep": index_map[keep],
+                        "merge": [
+                            index_map[m]
+                            for m in members
+                            if isinstance(m, int) and 0 <= m < len(index_map)
+                        ],
                     }
                 )
 
@@ -2044,6 +2140,11 @@ class DenseOrchestrator:
             "phase2_seconds": round(self._phase2_elapsed, 2),
             "truncation_count": self._counters.get("truncation_count", 0),
             "split_count": self._counters.get("split_count", 0),
+            "fill_split_count": self._counters.get("fill_split_count", 0),
+            "fill_items_realigned": self._counters.get("fill_items_realigned", 0),
+            "fill_instances_unfilled": self._counters.get("fill_instances_unfilled", 0),
+            "fill_context_truncated": self._counters.get("fill_context_truncated", 0),
+            "fill_context_mention_batches": self._counters.get("fill_context_mention_batches", 0),
             "skeleton_batches_failed": self._counters.get("failed_batch_count", 0),
             "parents_from_already_found": self._counters.get("parents_from_already_found", 0),
             "coverage_pass_recovered": self._counters.get("coverage_pass_recovered", 0),
@@ -2345,6 +2446,10 @@ class DenseOrchestrator:
                     indexes.add(idx)
         if not indexes:
             return full_markdown
+        mentions = self._mention_batch_indexes(batch_descriptors, batch_texts, indexes)
+        if mentions:
+            self._bump("fill_context_mention_batches", len(mentions))
+            indexes |= mentions
         parts: list[str] = []
         if global_head and 0 not in indexes:
             parts.append(global_head)
@@ -2353,6 +2458,49 @@ class DenseOrchestrator:
         if len(scoped) >= len(full_markdown):
             return full_markdown
         return scoped
+
+    def _folded_batch_texts(self, batch_texts: list[str]) -> list[str]:
+        """Case-folded batch texts, computed once per run."""
+        cached = self._folded_batches
+        if cached is None or len(cached) != len(batch_texts):
+            cached = [_fold_text(text) for text in batch_texts]
+            self._folded_batches = cached
+        return cached
+
+    def _mention_batch_indexes(
+        self,
+        batch_descriptors: list[dict[str, Any]],
+        batch_texts: list[str],
+        known: set[int],
+    ) -> set[int]:
+        """Batches that mention an instance's identifier beyond where it was found.
+
+        Per instance, at most ``_FILL_MENTION_BATCHES_PER_INSTANCE`` additional
+        batches are returned, nearest to its discovery batches first, so a
+        common identifier cannot pull the whole document back in.
+        """
+        folded = self._folded_batch_texts(batch_texts)
+        extra: set[int] = set()
+        for desc in batch_descriptors:
+            needles = [
+                _fold_text(str(value))
+                for value in (desc.get("ids") or {}).values()
+                if value is not None
+            ]
+            needles = [n for n in needles if len(n) >= _FILL_MENTION_MIN_CHARS]
+            if not needles:
+                continue
+            sources = [
+                i for i in desc.get("_source_batch_indexes") or [] if isinstance(i, int)
+            ] or sorted(known)
+            hits = [
+                index
+                for index, text in enumerate(folded)
+                if index not in known and any(needle in text for needle in needles)
+            ]
+            hits.sort(key=lambda index: (min(abs(index - src) for src in sources), index))
+            extra.update(hits[:_FILL_MENTION_BATCHES_PER_INSTANCE])
+        return extra
 
     def _run_one_fill_batch(
         self,
@@ -2364,15 +2512,24 @@ class DenseOrchestrator:
         fill_markdown: str,
         context: str,
     ) -> tuple[str, int, list[dict[str, Any]]]:
-        """Run one fill batch; returns (path, batch_index, sanitized_list)."""
-        prompt = get_fill_batch_prompt(
-            markdown=fill_markdown,
-            path=path,
-            spec=spec,
-            descriptors=batch_descriptors,
-            input_format=self._config.input_format,
-            has_reference_fields=path_has_reference_fields(self._template, spec),
-        )
+        """Run one fill batch; returns (path, batch_index, sanitized_list).
+
+        The result always holds exactly one object per requested instance, in
+        request order, so callers can concatenate batches positionally.
+        """
+        if len(fill_markdown) > _FILL_CONTEXT_MAX_CHARS:
+            self._bump("fill_context_truncated")
+            if not self._fill_context_warned:
+                self._fill_context_warned = True
+                logger.warning(
+                    "Fill context for path '%s' is %s chars; only the first %s are sent, so "
+                    "values located later in the document cannot be filled. Use "
+                    "dense_fill_context='scoped' or a model with a larger context window.",
+                    path or "<root>",
+                    len(fill_markdown),
+                    _FILL_CONTEXT_MAX_CHARS,
+                )
+            fill_markdown = fill_markdown[:_FILL_CONTEXT_MAX_CHARS]
         # Hoist $defs to the wrapper root: the sub-schema's $ref pointers are
         # root-relative (#/$defs/...), so nesting it unchanged would leave them
         # dangling — invalid JSON schema that grammar-validating providers reject.
@@ -2385,34 +2542,117 @@ class DenseOrchestrator:
         }
         if hoisted_defs:
             wrapped_schema["$defs"] = hoisted_defs
-        fill_diag: dict[str, Any] = {}
-        out = self._llm(
-            prompt=prompt,
+        aligned = self._fill_instances(
+            path=path,
+            spec=spec,
+            descriptors=batch_descriptors,
             schema_json=json.dumps(wrapped_schema),
-            context=f"{context}_dense_fill_{path}",
-            response_top_level="object",
-            response_schema_name="dense_fill",
-            _diagnostics_out=fill_diag,
+            fill_markdown=fill_markdown,
+            context=context,
+            has_reference_fields=path_has_reference_fields(self._template, spec),
+            depth=0,
         )
-        if fill_diag.get("truncated"):
-            self._bump("truncation_count")
-        if isinstance(out, dict) and "items" in out:
-            items = out["items"] if isinstance(out["items"], list) else []
-        elif isinstance(out, list):
-            items = out
-        else:
-            items = []
-        # Exactly one filled object per requested instance: pad short responses
-        # with empty objects (ids are restored from descriptors during sanitize)
-        # so skeleton nodes are never silently dropped, and discard extras that
-        # have no matching descriptor (they carry no usable parent linkage).
-        if len(items) < len(batch_descriptors):
-            items = [*items, *([{}] * (len(batch_descriptors) - len(items)))]
-        elif len(items) > len(batch_descriptors):
-            items = items[: len(batch_descriptors)]
         model = get_model_for_path(self._template, path)
-        sanitized = _sanitize_filled(items, batch_descriptors, spec, model)
+        sanitized = _sanitize_filled(aligned, batch_descriptors, spec, model)
         return (path, batch_index, sanitized)
+
+    def _fill_instances(
+        self,
+        *,
+        path: str,
+        spec: NodeSpec,
+        descriptors: list[dict[str, Any]],
+        schema_json: str,
+        fill_markdown: str,
+        context: str,
+        has_reference_fields: bool,
+        depth: int,
+    ) -> list[dict[str, Any]]:
+        """Fill ``descriptors``; one aligned object per descriptor, in order.
+
+        Recovery mirrors the skeleton phase: a call that fails outright or hits
+        the output limit is halved and each half retried (the usual cause is
+        too many instances for one response); a single instance is retried
+        ``max_pass_retries`` times. Whatever still cannot be filled is returned
+        as an empty object — the instance survives id-only and is counted in
+        the run stats instead of disappearing.
+        """
+        prompt = get_fill_batch_prompt(
+            markdown=fill_markdown,
+            path=path,
+            spec=spec,
+            descriptors=descriptors,
+            input_format=self._config.input_format,
+            has_reference_fields=has_reference_fields,
+        )
+        attempts = 1 + (self._config.max_pass_retries if len(descriptors) == 1 else 0)
+        items: list[Any] | None = None
+        truncated = False
+        for _attempt in range(attempts):
+            fill_diag: dict[str, Any] = {}
+            out = self._llm(
+                prompt=prompt,
+                schema_json=schema_json,
+                context=f"{context}_dense_fill_{path}",
+                response_top_level="object",
+                response_schema_name="dense_fill",
+                _diagnostics_out=fill_diag,
+            )
+            truncated = bool(fill_diag.get("truncated"))
+            if truncated:
+                self._bump("truncation_count")
+            if isinstance(out, dict) and isinstance(out.get("items"), list):
+                items = out["items"]
+            elif isinstance(out, list):
+                items = out
+            else:
+                items = None
+            if items is not None:
+                # Usable JSON (possibly salvaged from a truncated response): a
+                # multi-instance batch is split below; a single instance keeps
+                # what was recovered rather than repeating the same call.
+                break
+
+        needs_split = items is None or truncated
+        if needs_split and len(descriptors) > 1 and depth < _MAX_FILL_SPLIT_DEPTH:
+            self._bump("fill_split_count")
+            mid = len(descriptors) // 2
+            logger.warning(
+                "Fill for path '%s' %s (%s instances) -> retrying as %s + %s",
+                path or "<root>",
+                "was truncated" if truncated else "returned no usable JSON",
+                len(descriptors),
+                mid,
+                len(descriptors) - mid,
+            )
+            merged: list[dict[str, Any]] = []
+            for half in (descriptors[:mid], descriptors[mid:]):
+                merged.extend(
+                    self._fill_instances(
+                        path=path,
+                        spec=spec,
+                        descriptors=half,
+                        schema_json=schema_json,
+                        fill_markdown=fill_markdown,
+                        context=context,
+                        has_reference_fields=has_reference_fields,
+                        depth=depth + 1,
+                    )
+                )
+            return merged
+
+        if items is None:
+            self._bump("fill_instances_unfilled", len(descriptors))
+            logger.warning(
+                "Fill for path '%s' failed for %s instance(s); kept with identifiers only",
+                path or "<root>",
+                len(descriptors),
+            )
+            return [{} for _ in descriptors]
+        aligned, moved = align_filled_items(items, descriptors, path, spec)
+        if moved:
+            self._bump("fill_items_realigned", moved)
+        return aligned
 
     def _run_skeleton_phase(
         self,
@@ -2664,6 +2904,8 @@ class DenseOrchestrator:
         self._counters = {}
         self._dropped_chunk_ids = []
         self._coverage_recovered_by_path = {}
+        self._folded_batches = None
+        self._fill_context_warned = False
         self._workers_hint_logged = False
         self._phase1_elapsed = 0.0
         self._phase2_elapsed = 0.0
