@@ -23,6 +23,7 @@ from ..provenance.models import dclg_location_from_bbox, text_hash as _chunk_tex
 from ..utils.doclang_format import (
     DocLangSerializerProvider,
     is_doclang_format,
+    repair_doclang_table_splits,
     serialize_doclang,
     wants_location,
 )
@@ -516,6 +517,19 @@ class DocumentProcessor:
                         }
                     )
                     chunk_id += 1
+
+        if is_doclang_format(self.llm_input_format):
+            repaired = repair_doclang_table_splits(chunks)
+            for index in repaired:
+                text = chunks[index]
+                metadata_list[index]["token_count"] = self.chunker.tokenizer.count_tokens(text)
+                metadata_list[index]["text_hash"] = _chunk_text_hash(text)
+                metadata_list[index]["char_length"] = len(text)
+            if repaired:
+                logger.info(
+                    "Repaired %s chunk(s) that split a table mid-row (header repeated)",
+                    len(repaired),
+                )
 
         logger.info("Extracted %s chunks with metadata", len(chunks))
         return chunks, metadata_list

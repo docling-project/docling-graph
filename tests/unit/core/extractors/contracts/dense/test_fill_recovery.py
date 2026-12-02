@@ -179,58 +179,281 @@ def test_response_that_skips_an_instance_does_not_shift_the_others() -> None:
 # ------------------------------------------------------------------ context
 
 
-def test_oversized_fill_context_is_cut_loudly(caplog: Any) -> None:
-    seen: list[int] = []
-
-    def llm(*, prompt: dict[str, str], **_: Any) -> Any:
-        seen.append(len(prompt["user"]))
-        return {"items": [{"email": "a@x"}]}
-
-    orch = _orchestrator(llm)
-    with caplog.at_level("WARNING"):
-        _fill(orch, ["a@x"], markdown="x" * (_FILL_CONTEXT_MAX_CHARS + 5_000))
-
-    assert seen[0] < _FILL_CONTEXT_MAX_CHARS + 2_000
-    assert orch._counters["fill_context_truncated"] == 1
-    assert "only the first" in caplog.text
+def _context(
+    orch: DenseOrchestrator, descriptors: list[dict], batch_texts: list[str], **kw: Any
+) -> str:
+    full = kw.pop("full", "\n\n".join(batch_texts))
+    return orch._build_fill_context("parties[]", descriptors, batch_texts, full, kw.pop("head", ""))
 
 
-def test_scoped_context_adds_batches_that_mention_the_instance() -> None:
+def test_scoped_context_adds_excerpts_from_other_mentions() -> None:
     orch = _orchestrator(lambda **_: None, fill_context_mode="scoped")
     batch_texts = [
-        "Cover page.",
-        "Acme Tools is introduced here.",
-        "Unrelated section about weather.",
-        "Address of ACME  TOOLS: 1 Main Street, Lyon.",
+        "--- CHUNK 1 ---\nCover page of the catalogue." + " filler" * 80,
+        "--- CHUNK 2 ---\nAcme Tools is introduced here." + " filler" * 80,
+        "--- CHUNK 3 ---\nUnrelated section about the weather." + " filler" * 80,
+        "--- CHUNK 4 ---\nDirectory"
+        + " filler" * 60
+        + " Switchboard of ACME TOOLS: +44 20 7946 0000.",
     ]
-    full = "\n\n".join(batch_texts) + "\n\n" + "padding " * 200
     descriptors = [{"ids": {"name": "Acme Tools"}, "_source_batch_indexes": [1]}]
 
-    scoped = orch._build_fill_context("parties[]", descriptors, batch_texts, full, "Cover page.")
+    scoped = _context(orch, descriptors, batch_texts)
 
-    assert "is introduced here" in scoped
-    assert "1 Main Street" in scoped  # a later mention, found by identifier
+    assert "is introduced here" in scoped  # the discovery batch, whole
+    assert "+44 20 7946 0000" in scoped  # a later mention, as an excerpt
+    assert "OTHER PLACES THESE INSTANCES ARE MENTIONED" in scoped
     assert "weather" not in scoped
-    assert orch._counters["fill_context_mention_batches"] == 1
+    assert len(scoped) < len("\n\n".join(batch_texts))
+    assert orch._counters["fill_context_mention_excerpts"] == 1
 
 
-def test_scoped_context_ignores_short_identifiers_and_caps_mentions() -> None:
+def test_body_mentions_are_preferred_over_heading_breadcrumbs() -> None:
+    orch = _orchestrator(lambda **_: None, fill_context_mode="scoped", fill_context_max_chars=2_000)
+    breadcrumb_only = "--- CHUNK 2 ---\nAcme Tools\n" + "row " * 200
+    body_mention = "--- CHUNK 3 ---\nAppendix\n" + "x " * 150 + "Acme Tools: manager Ines Okafor."
+    batch_texts = ["--- CHUNK 1 ---\nAcme Tools intro.", breadcrumb_only, body_mention]
+    descriptors = [{"ids": {"name": "Acme Tools"}, "_source_batch_indexes": [0]}]
+
+    scoped = _context(orch, descriptors, batch_texts, full="x" * 10_000)
+
+    assert "Ines Okafor" in scoped
+    excerpts = scoped.split("OTHER PLACES THESE INSTANCES ARE MENTIONED")[1]
+    assert excerpts.index("Ines Okafor") < excerpts.index("row row")
+
+
+def test_short_identifiers_are_not_used_to_find_mentions() -> None:
     orch = _orchestrator(lambda **_: None, fill_context_mode="scoped")
-    batch_texts = ["A1 first"] + [f"batch {i} mentions Widget and A1" for i in range(1, 12)]
-    full = "\n\n".join(batch_texts) + "\n\n" + "padding " * 400
+    batch_texts = ["--- CHUNK 1 ---\nA1 first"] + [
+        f"--- CHUNK {i} ---\nmentions A1" for i in range(2, 8)
+    ]
+    descriptors = [{"ids": {"code": "A1"}, "_source_batch_indexes": [0]}]
 
-    short = orch._build_fill_context(
-        "items[]", [{"ids": {"code": "A1"}, "_source_batch_indexes": [0]}], batch_texts, full, ""
-    )
-    assert short == "A1 first"
+    scoped = _context(orch, descriptors, batch_texts, full="pad " * 500)
 
-    capped = orch._build_fill_context(
-        "items[]",
-        [{"ids": {"name": "Widget"}, "_source_batch_indexes": [0]}],
-        batch_texts,
-        full,
-        "",
+    assert scoped == batch_texts[0]
+
+
+def test_instance_seen_in_many_batches_keeps_the_most_informative_ones() -> None:
+    orch = _orchestrator(lambda **_: None, fill_context_mode="scoped", fill_context_max_chars=3_000)
+    rich = "--- CHUNK 2 ---\n" + "Acme Tools was founded in 1970. Acme Tools is in Lyon. " * 10
+    thin = [f"--- CHUNK {i} ---\nAcme Tools\n" + "row " * 300 for i in (1, 3, 4)]
+    batch_texts = [thin[0], rich, thin[1], thin[2]]
+    descriptors = [{"ids": {"name": "Acme Tools"}, "_source_batch_indexes": [0, 1, 2, 3]}]
+
+    scoped = _context(orch, descriptors, batch_texts, full="x" * 20_000)
+
+    assert len(scoped) <= 3_000
+    assert "founded in 1970" in scoped
+    assert orch._counters["fill_context_batches_trimmed"] >= 1
+
+
+def test_root_context_keeps_the_beginning_and_end_of_an_oversized_document(caplog: Any) -> None:
+    orch = _orchestrator(lambda **_: None, fill_context_max_chars=2_000)
+    document = "TITLE PAGE " + "middle " * 2_000 + " FOOTER REFERENCE"
+
+    with caplog.at_level("WARNING"):
+        context = orch._build_fill_context("", [{"ids": {}}], [], document, "")
+
+    assert len(context) <= 2_000
+    assert context.startswith("TITLE PAGE") and context.endswith("FOOTER REFERENCE")
+    assert "[...]" in context
+    assert orch._counters["fill_context_truncated"] == 1
+    assert "exceeds the fill context budget" in caplog.text
+
+
+def test_context_window_rejection_shrinks_the_context_and_retries() -> None:
+    sizes: list[int] = []
+
+    def llm(
+        *, prompt: dict[str, str], _diagnostics_out: dict[str, Any] | None = None, **_: Any
+    ) -> Any:
+        sizes.append(len(prompt["user"]))
+        if len(prompt["user"]) > 6_000:
+            if _diagnostics_out is not None:
+                _diagnostics_out["error_kind"] = "context_window"
+            return None
+        return {"items": [{"email": "a@x", "first_name": "A"}]}
+
+    orch = _orchestrator(llm, max_pass_retries=0)
+
+    filled = _fill(orch, ["a@x"], markdown="START " + "word " * 3_000 + " END")
+
+    assert filled == [{"email": "a@x", "first_name": "A"}]
+    assert len(sizes) >= 2 and sizes == sorted(sizes, reverse=True)
+    assert orch._counters["fill_context_shrunk"] == len(sizes) - 1
+    assert "fill_instances_unfilled" not in orch._counters
+
+
+def test_fill_budget_follows_the_model_context_window() -> None:
+    from unittest.mock import MagicMock
+
+    from docling_graph.core.extractors.backends.llm_backend import LlmBackend
+
+    client = MagicMock()
+    client.context_limit = 16_384
+    client._generation = MagicMock(max_tokens=4_092)
+    backend = LlmBackend(llm_client=client)
+
+    budget = backend._dense_fill_context_chars()
+
+    assert budget is not None and 15_000 < budget < 30_000  # far below the 120k default
+    client.context_limit = None
+    assert backend._dense_fill_context_chars() is None
+
+
+# ------------------------------------------------- skeleton id verification
+
+
+def _skeleton_orchestrator(responses: list[Any]) -> tuple[DenseOrchestrator, list[str]]:
+    prompts: list[str] = []
+
+    def llm(*, prompt: dict[str, str], **_: Any) -> Any:
+        prompts.append(prompt["user"])
+        return responses[min(len(prompts) - 1, len(responses) - 1)]
+
+    return _orchestrator(llm), prompts
+
+
+def _run_skeleton(orch: DenseOrchestrator, text: str) -> list[dict[str, Any]]:
+    allowed = set(orch._catalog.paths())
+    _index, nodes = orch._run_one_skeleton_batch(
+        batch_idx=0,
+        batch=[(0, text, 50)],
+        total_batches=1,
+        catalog_block="",
+        allowed_paths=allowed,
+        global_context=None,
+        semantic_guide=None,
+        schema_json="{}",
+        context="t",
+        spec_by_path={s.path: s for s in orch._catalog.nodes},
+        already_found_str=None,
     )
-    # Discovery batch + the 4 nearest mentioning batches, not all 11.
-    assert capped.count("mentions Widget") == 4
-    assert "batch 4 mentions" in capped and "batch 5 mentions" not in capped
+    return nodes
+
+
+TEXT = "Acme employs alice@x.com and bob@x.com."
+
+
+def test_identifiers_missing_from_the_text_trigger_one_corrective_reask() -> None:
+    first = {
+        "nodes": [
+            {"i": 1, "path": "", "ids": {"company_name": "Acme"}},
+            {"i": 2, "path": "employees[]", "ids": {"email": "alice@x.com"}, "p": 1},
+            {"i": 3, "path": "employees[]", "ids": {"email": "carol@x.com"}, "p": 1},
+        ]
+    }
+    corrected = {
+        "nodes": [
+            {"i": 1, "path": "", "ids": {"company_name": "Acme"}},
+            {"i": 2, "path": "employees[]", "ids": {"email": "bob@x.com"}, "p": 1},
+        ]
+    }
+    orch, prompts = _skeleton_orchestrator([first, corrected])
+
+    nodes = _run_skeleton(orch, TEXT)
+
+    emails = sorted(n["ids"]["email"] for n in nodes if n["path"] == "employees[]")
+    assert emails == ["alice@x.com", "bob@x.com"]  # the invented one is gone
+    assert len(prompts) == 2
+    assert "do not occur in the text" in prompts[1] and "carol@x.com" in prompts[1]
+    assert orch._counters["skeleton_batches_reasked"] == 1
+    assert orch._counters.get("skeleton_ids_unverified", 0) == 0
+
+
+def test_verbatim_identifiers_cost_no_extra_call() -> None:
+    answer = {
+        "nodes": [
+            {"i": 1, "path": "", "ids": {"company_name": "ACME"}},  # casing differs: still verbatim
+            {"i": 2, "path": "employees[]", "ids": {"email": "Alice@X.com"}, "p": 1},
+        ]
+    }
+    orch, prompts = _skeleton_orchestrator([answer])
+
+    nodes = _run_skeleton(orch, TEXT)
+
+    assert len(prompts) == 1 and len(nodes) == 2
+    assert "skeleton_batches_reasked" not in orch._counters
+
+
+def test_nothing_is_dropped_when_the_model_insists() -> None:
+    answer = {
+        "nodes": [
+            {"i": 1, "path": "", "ids": {"company_name": "Acme"}},
+            {"i": 2, "path": "employees[]", "ids": {"email": "carol@x.com"}, "p": 1},
+        ]
+    }
+    orch, prompts = _skeleton_orchestrator([answer, answer])
+
+    nodes = _run_skeleton(orch, TEXT)
+
+    assert len(prompts) == 2
+    assert [n["ids"]["email"] for n in nodes if n["path"] == "employees[]"] == ["carol@x.com"]
+    assert orch._counters["skeleton_ids_unverified"] == 1
+
+
+# ------------------------------------------------ short-id parent anchoring
+
+
+def test_children_identified_by_short_codes_are_linked_through_their_chunk() -> None:
+    """The model omitted every parent handle; each chunk's heading names the owner."""
+    from pydantic import BaseModel, ConfigDict, Field
+
+    from docling_graph.core.extractors.contracts.dense.catalog import build_node_catalog
+    from docling_graph.core.extractors.contracts.dense.orchestrator import merge_filled_into_root
+
+    class Product(BaseModel):
+        model_config = ConfigDict(graph_id_fields=["sku"])
+        sku: str
+
+    class Supplier(BaseModel):
+        model_config = ConfigDict(graph_id_fields=["name"])
+        name: str
+        products: list[Product] = Field(default_factory=list)
+
+    class Catalogue(BaseModel):
+        model_config = ConfigDict(graph_id_fields=["reference"])
+        reference: str
+        suppliers: list[Supplier] = Field(default_factory=list)
+
+    catalog = build_node_catalog(Catalogue)
+    chunk_texts = {
+        0: "Catalogue\nAldermoor Fasteners\n<table><fcel/>KX-1007<fcel/>Coupling<nl/></table>",
+        1: "Catalogue\nBrightwell Hydraulics\n<table><fcel/>MV-1137<fcel/>Flange<nl/></table>",
+    }
+    descriptors = {
+        "": [{"path": "", "ids": {"reference": "R-1"}, "parent": None}],
+        "suppliers[]": [
+            {"path": "suppliers[]", "ids": {"name": "Aldermoor Fasteners"}, "parent": None},
+            {"path": "suppliers[]", "ids": {"name": "Brightwell Hydraulics"}, "parent": None},
+        ],
+        "suppliers[].products[]": [
+            {
+                "path": "suppliers[].products[]",
+                "ids": {"sku": sku},
+                "parent": None,
+                "_source_chunk_ids": [0, 1],  # batch-granular: the model gave no chunk
+                "_source_batch_indexes": [0],
+            }
+            for sku in ("KX-1007", "MV-1137")
+        ],
+    }
+    filled = {
+        "": [{"reference": "R-1"}],
+        "suppliers[]": [{"name": "Aldermoor Fasteners"}, {"name": "Brightwell Hydraulics"}],
+        "suppliers[].products[]": [{"sku": "KX-1007"}, {"sku": "MV-1137"}],
+    }
+    stats: dict[str, int] = {}
+
+    root = merge_filled_into_root(
+        filled, descriptors, catalog, stats_out=stats, template=Catalogue, chunk_texts=chunk_texts
+    )
+
+    by_supplier = {s["name"]: [p["sku"] for p in s.get("products", [])] for s in root["suppliers"]}
+    assert by_supplier == {
+        "Aldermoor Fasteners": ["KX-1007"],
+        "Brightwell Hydraulics": ["MV-1137"],
+    }
+    assert stats["recovered_text_anchor"] == 2
+    assert stats["dropped"] == 0

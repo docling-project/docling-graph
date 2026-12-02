@@ -2992,7 +2992,10 @@ def test_sequential_skeleton_phase_advertises_and_resolves_negative_handles():
         llm_call_fn=mock_llm, template=template_cls, config=DenseOrchestratorConfig()
     )
     results = orch._run_skeleton_phase(
-        batches=[[(0, "Alice works at Acme", 40)], [(1, "Bob also works here", 40)]],
+        batches=[
+            [(0, "Alice (alice@x.com) works at Acme", 40)],
+            [(1, "Bob (bob@x.com) also works here", 40)],
+        ],
         workers=1,
         catalog_block="",
         allowed_paths=allowed,

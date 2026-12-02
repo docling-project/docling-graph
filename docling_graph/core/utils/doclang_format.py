@@ -86,6 +86,61 @@ def content_chars(text: str, llm_input_format: str = "markdown") -> int:
     return len(strip_doclang_markup(text))
 
 
+_TABLE_OPEN = "<table>"
+_TABLE_CLOSE = "</table>"
+_ROW_END = "<nl/>"
+_HEADER_CELL = "<ched/>"
+
+
+def _common_heading_prefix(first: str, second: str) -> str:
+    """The leading lines two chunks share (their heading breadcrumb)."""
+    shared: list[str] = []
+    for line_a, line_b in zip(first.split("\n"), second.split("\n"), strict=False):
+        if line_a != line_b or line_a.lstrip().startswith("<"):
+            break
+        shared.append(line_a)
+    return "".join(f"{line}\n" for line in shared)
+
+
+def repair_doclang_table_splits(chunks: list[str]) -> list[int]:
+    """Make chunks that split one DocLang table self-contained, in place.
+
+    The structure chunker cuts an oversized table by token count, which lands
+    in the middle of a row (``…KX-1134<fcel/>Sealed`` | ``spindle<fcel/>…``)
+    and leaves the continuation without its ``<table>`` tag and header row.
+    A model reading either chunk then sees half a record and columns with no
+    names. For every such pair the unfinished row moves to the continuation,
+    the first chunk's table is closed, and the continuation reopens the table
+    with the header row repeated.
+
+    Returns the indexes of the chunks that changed (their token counts and
+    hashes need recomputing).
+    """
+    changed: list[int] = []
+    for index in range(len(chunks) - 1):
+        current, following = chunks[index], chunks[index + 1]
+        table_start = current.rfind(_TABLE_OPEN)
+        if table_start == -1 or _TABLE_CLOSE in current[table_start:]:
+            continue  # no table left open at the end of this chunk
+        body = current[table_start + len(_TABLE_OPEN) :]
+        header_end = body.find(_ROW_END)
+        last_row_end = current.rfind(_ROW_END)
+        if header_end == -1 or last_row_end <= table_start:
+            continue  # not even one complete row: nothing safe to repair
+        first_row = body[: header_end + len(_ROW_END)]
+        header = first_row if _HEADER_CELL in first_row else ""
+        prefix = _common_heading_prefix(current, following)
+        continuation = following[len(prefix) :]
+        if continuation.lstrip().startswith(_TABLE_OPEN):
+            continue  # the next chunk starts a table of its own
+        partial_row = current[last_row_end + len(_ROW_END) :]
+        joiner = " " if partial_row and not partial_row.endswith(">") else ""
+        chunks[index] = current[: last_row_end + len(_ROW_END)] + _TABLE_CLOSE
+        chunks[index + 1] = f"{prefix}{_TABLE_OPEN}{header}{partial_row}{joiner}{continuation}"
+        changed.extend(i for i in (index, index + 1) if i not in changed)
+    return changed
+
+
 class DocLangSerializerProvider(ChunkingSerializerProvider):
     """Serializer provider that makes HybridChunker emit DocLang chunk text.
 
