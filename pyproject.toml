@@ -301,16 +301,30 @@ dist_glob_patterns = ["dist/*"]
 upload_to_vcs_release = true
 
 [tool.pytest.ini_options]
-filterwarnings = [
-    "error",
-    # Ignore ResourceWarnings from unclosed sockets/event loops
-    "ignore::ResourceWarning",
-    # Ignore warnings from external dependencies
-    "ignore:.*Use BaseMetaSerializer.*:DeprecationWarning",
-    "ignore:.*Using `@model_validator` with mode='after' on a classmethod is deprecated.*:pydantic.warnings.PydanticDeprecatedSince212",
-]
-addopts = "--cov=docling_graph --cov-report=term-missing"
+# Single source of pytest configuration: `pytest` and `pytest tests/` must
+# behave identically (a second config in tests/ used to shadow this one).
 testpaths = ["tests"]
+pythonpath = ["."]
+python_files = ["test_*.py", "*_test.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+markers = [
+    "unit: Unit tests (fast, isolated)",
+    "integration: Integration tests (slower, may require dependencies)",
+    "cli: CLI-related tests",
+    "core: Core module tests",
+    "llm_clients: LLM client tests",
+    "slow: Slow running tests",
+    "requires_config: Tests requiring config file",
+    "requires_network: Tests requiring network access",
+    "neo4j: Tests needing a real Neo4j (Docker or NEO4J_TEST_URI); deselected in the CI matrix",
+]
+# Coverage is opt-in (CI passes --cov explicitly) so local runs stay fast.
+addopts = "--strict-markers --tb=short --disable-warnings -ra"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Per-test timeout in seconds.
+timeout = 10
 
 [tool.coverage.run]
 source = ["docling_graph"]
