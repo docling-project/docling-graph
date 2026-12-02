@@ -567,3 +567,59 @@ def test_litellm_not_truncated_when_finish_stop(mock_litellm):
     client = LiteLLMClient(model_config=_make_effective_config())
     client.get_json_response(prompt="Extract", schema_json="{}")
     assert client.last_call_diagnostics["truncated"] is False
+
+
+@patch("docling_graph.llm_clients.litellm.litellm")
+def test_per_call_max_tokens_overrides_without_mutating_shared_config(mock_litellm):
+    mock_litellm.get_supported_openai_params.return_value = None
+    mock_litellm.completion.return_value = {
+        "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+    }
+    client = LiteLLMClient(model_config=_make_effective_config())
+    configured = client.max_tokens
+
+    client.get_json_response(prompt="Extract", schema_json="{}", max_tokens=configured * 2)
+
+    assert mock_litellm.completion.call_args.kwargs["max_tokens"] == configured * 2
+    assert client.max_tokens == configured
+    client.get_json_response(prompt="Extract", schema_json="{}")
+    assert mock_litellm.completion.call_args.kwargs["max_tokens"] == configured
+
+
+@patch("docling_graph.llm_clients.litellm.litellm")
+def test_last_call_diagnostics_are_per_thread(mock_litellm):
+    """A shared client must not leak one thread's truncation flag into another."""
+    import threading
+
+    mock_litellm.get_supported_openai_params.return_value = None
+    barrier = threading.Barrier(2)
+
+    def completion(**request: object) -> dict:
+        barrier.wait(timeout=5)  # both calls are in flight before either returns
+        truncated = request["max_tokens"] == 111
+        return {
+            "choices": [
+                {
+                    "message": {"content": '{"ok": true}'},
+                    "finish_reason": "length" if truncated else "stop",
+                }
+            ],
+        }
+
+    mock_litellm.completion.side_effect = completion
+    client = LiteLLMClient(model_config=_make_effective_config())
+    seen: dict[int, bool] = {}
+
+    def worker(max_tokens: int) -> None:
+        client.get_json_response(
+            prompt="Extract", schema_json="{}", structured_output=False, max_tokens=max_tokens
+        )
+        seen[max_tokens] = bool(client.last_call_diagnostics.get("truncated"))
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in (111, 222)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert seen == {111: True, 222: False}

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
-from typing import Any, Dict, Iterator, Literal, Mapping
+from typing import Any, Dict, Iterator, Literal, Mapping, cast
 
 from ..exceptions import ClientError, ConfigurationError
 from .config import EffectiveModelConfig
@@ -43,10 +44,26 @@ class LiteLLMClient:
         self._reliability = model_config.reliability
         self._connection = model_config.connection
         self.streaming = model_config.streaming
-        self.last_call_diagnostics: dict[str, Any] = {}
+        # Per-thread: one client is shared by the dense extraction worker pool,
+        # and a shared dict would attribute one call's truncation flag to another.
+        self._thread_state = threading.local()
+        self.last_call_diagnostics = {}
 
         self._setup_client(**kwargs)
         logger.info("%s initialized for model: %s", self.__class__.__name__, self.model)
+
+    @property
+    def last_call_diagnostics(self) -> dict[str, Any]:
+        """Diagnostics of the calling thread's most recent call."""
+        diagnostics = getattr(self._thread_state, "diagnostics", None)
+        if diagnostics is None:
+            diagnostics = {}
+            self._thread_state.diagnostics = diagnostics
+        return cast("dict[str, Any]", diagnostics)
+
+    @last_call_diagnostics.setter
+    def last_call_diagnostics(self, value: dict[str, Any]) -> None:
+        self._thread_state.diagnostics = value
 
     def _setup_client(self, **_kwargs: Any) -> None:
         if litellm is None:
@@ -66,7 +83,14 @@ class LiteLLMClient:
         structured_output: bool = True,
         response_top_level: Literal["object", "array"] = "object",
         response_schema_name: str = "extraction_result",
+        max_tokens: int | None = None,
     ) -> Dict[str, Any] | list[Any]:
+        """Call the model and return parsed JSON.
+
+        ``max_tokens`` overrides the configured output budget for THIS call
+        only (e.g. a truncation retry); the client's shared generation config
+        is never mutated, so concurrent calls cannot see each other's budget.
+        """
         self.last_call_diagnostics = {
             "structured_attempted": bool(structured_output),
             "structured_failed": False,
@@ -82,6 +106,7 @@ class LiteLLMClient:
             structured_output=structured_output,
             response_top_level=response_top_level,
             response_schema_name=response_schema_name,
+            max_tokens=max_tokens,
         )
         self.last_call_diagnostics["raw_response"] = raw_response
         truncated = self._check_truncation(metadata)
@@ -93,7 +118,7 @@ class LiteLLMClient:
             self.__class__.__name__,
             aggressive_clean=self._needs_aggressive_cleaning(),
             truncated=truncated,
-            max_tokens=self.max_tokens,
+            max_tokens=max_tokens or self.max_tokens,
         )
         self.last_call_diagnostics["parsed_json"] = parsed
         return parsed
@@ -267,9 +292,10 @@ class LiteLLMClient:
         structured_output: bool = True,
         response_top_level: Literal["object", "array"] = "object",
         response_schema_name: str = "extraction_result",
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         gen = self.generation
-        max_tokens = gen.max_tokens or self._max_output_tokens
+        max_tokens = max_tokens or gen.max_tokens or self._max_output_tokens
         model_name = self.model_config.litellm_model
 
         request: dict[str, Any] = {

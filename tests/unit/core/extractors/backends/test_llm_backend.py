@@ -2427,3 +2427,90 @@ class TestModelTypeStringCoercion:
         )
         assert model is not None
         assert model.notes == []
+
+
+class TestPerCallMaxTokens:
+    """Truncation-retry budgets must not travel through shared client state."""
+
+    class _Client:
+        """Client declaring the per-call ``max_tokens`` parameter."""
+
+        def __init__(self) -> None:
+            from types import SimpleNamespace
+
+            self._generation = SimpleNamespace(max_tokens=1000)
+            self.calls: list[tuple[int | None, int]] = []
+
+        def get_json_response(
+            self,
+            prompt,
+            schema_json,
+            structured_output=True,
+            response_top_level="object",
+            response_schema_name="extraction_result",
+            max_tokens=None,
+        ) -> dict:
+            # Record (per-call value, shared value at call time).
+            self.calls.append((max_tokens, self._generation.max_tokens))
+            return {"ok": True}
+
+    def test_passes_max_tokens_per_call_and_leaves_shared_config_alone(self):
+        client = self._Client()
+        backend = LlmBackend(llm_client=client)
+
+        out = backend._call_with_optional_max_tokens(
+            prompt={"system": "s", "user": "u"}, schema_json="{}", max_tokens=4000
+        )
+
+        assert out == {"ok": True}
+        assert client.calls == [(4000, 1000)]
+        assert client._generation.max_tokens == 1000
+
+    def test_concurrent_escalations_never_leak_into_other_calls(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        client = self._Client()
+        backend = LlmBackend(llm_client=client)
+
+        def call(max_tokens: int | None) -> object:
+            return backend._call_with_optional_max_tokens(
+                prompt={"system": "s", "user": "u"}, schema_json="{}", max_tokens=max_tokens
+            )
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(call, [None, 2000, None, 4000] * 50))
+
+        assert client._generation.max_tokens == 1000
+        assert {shared for _, shared in client.calls} == {1000}
+
+    def test_legacy_client_without_parameter_still_swaps_and_restores(self, mock_llm_client):
+        generation = MagicMock()
+        generation.max_tokens = 1000
+        mock_llm_client._generation = generation
+        seen: list[int] = []
+        mock_llm_client.get_json_response.side_effect = lambda **_: (
+            seen.append(generation.max_tokens) or {"ok": True}
+        )
+        backend = LlmBackend(llm_client=mock_llm_client)
+
+        backend._call_with_optional_max_tokens(
+            prompt={"system": "s", "user": "u"}, schema_json="{}", max_tokens=4000
+        )
+
+        assert seen == [4000]
+        assert generation.max_tokens == 1000
+
+    def test_diagnostics_are_per_thread(self, mock_llm_client):
+        import threading
+
+        backend = LlmBackend(llm_client=mock_llm_client)
+        backend.last_call_diagnostics = {"truncated": True}
+        other: dict = {}
+        thread = threading.Thread(
+            target=lambda: other.update(seen=dict(backend.last_call_diagnostics))
+        )
+        thread.start()
+        thread.join(timeout=5)
+
+        assert other["seen"] == {}
+        assert backend.last_call_diagnostics == {"truncated": True}
