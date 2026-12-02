@@ -63,24 +63,51 @@ def containment_groups(texts: list[str]) -> dict[int, list[int]]:
     equal digit signatures, a unique base per superset (two matching shorter
     ids are ambiguous -> skipped), bases at least _MIN_CONTAINMENT_LEN chars.
     Empty texts never participate.
+
+    Candidate bases are found through an inverted index instead of comparing
+    every pair: a base can only be contained in a superset with the same digit
+    signature, and its leading ``_MIN_CONTAINMENT_LEN`` characters must then
+    occur in that superset. Cost is proportional to the total text length plus
+    the number of real matches, so a merged graph with hundreds of thousands
+    of nodes per class stays tractable (the pairwise scan was quadratic).
     """
     signatures = [digit_signature(text) for text in texts]
+    # (digit signature, leading n-gram) -> indexes of eligible bases.
+    bases_by_key: dict[tuple[tuple[str, ...], str], list[int]] = {}
+    for i, base_text in enumerate(texts):
+        if len(base_text) >= _MIN_CONTAINMENT_LEN:
+            key = (signatures[i], base_text[:_MIN_CONTAINMENT_LEN])
+            bases_by_key.setdefault(key, []).append(i)
+
     merge_by_keep: dict[int, list[int]] = {}
     for j, superset_text in enumerate(texts):
-        if not superset_text:
+        # A base is strictly shorter, so the superset is longer than the n-gram.
+        if len(superset_text) <= _MIN_CONTAINMENT_LEN:
             continue
-        bases = [
-            i
-            for i, base_text in enumerate(texts)
-            if i != j
-            and base_text
-            and len(base_text) >= _MIN_CONTAINMENT_LEN
-            and len(base_text) < len(superset_text)
-            and base_text in superset_text
-            and signatures[i] == signatures[j]
-        ]
-        if len(bases) == 1:
-            merge_by_keep.setdefault(bases[0], []).append(j)
+        signature = signatures[j]
+        seen_grams: set[str] = set()
+        unique_base: int | None = None
+        ambiguous = False
+        for start in range(len(superset_text) - _MIN_CONTAINMENT_LEN + 1):
+            gram = superset_text[start : start + _MIN_CONTAINMENT_LEN]
+            if gram in seen_grams:
+                continue
+            seen_grams.add(gram)
+            for i in bases_by_key.get((signature, gram), ()):
+                base_text = texts[i]
+                if i == j or len(base_text) >= len(superset_text):
+                    continue
+                if base_text not in superset_text:
+                    continue
+                if unique_base is None:
+                    unique_base = i
+                else:
+                    ambiguous = True
+                    break
+            if ambiguous:
+                break
+        if unique_base is not None and not ambiguous:
+            merge_by_keep.setdefault(unique_base, []).append(j)
     return merge_by_keep
 
 
@@ -297,8 +324,13 @@ def reconcile_graph_aliases(
     id_fields_map: dict[str, list[str]],
     llm_call_fn: Callable[..., Any] | None = None,
     context: str = "graph",
+    proposal: tuple[dict[str, list[str]], dict[str, list[str]], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Propose, confirm, and apply same-class alias merges on a built graph.
+
+    ``proposal`` is an already-computed ``propose_alias_candidates`` result for
+    this exact (unmodified) graph; callers that need the candidates themselves
+    pass it so the proposer does not run twice.
 
     Only pairs the deterministic proposer produced AND the LLM confirmed are
     merged (the intersection): the proposer's guards (digit signature, unique
@@ -307,7 +339,9 @@ def reconcile_graph_aliases(
     identity is recorded on the survivor under ``merged_aliases``.
     """
     stats = {"candidates": 0, "confirmed": 0, "merged": 0, "vetoed_sibling": 0}
-    node_ids_by_class, display_by_class, groups = propose_alias_candidates(graph, id_fields_map)
+    if proposal is None:
+        proposal = propose_alias_candidates(graph, id_fields_map)
+    node_ids_by_class, display_by_class, groups = proposal
     stats["candidates"] = sum(len(g["merge"]) for g in groups)
     if not groups:
         return stats
