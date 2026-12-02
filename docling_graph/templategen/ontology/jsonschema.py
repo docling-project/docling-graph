@@ -381,7 +381,7 @@ class _JsonSchemaCompiler:
             counter += 1
 
         subschema = self._normalize_object(
-            self._merge_allof(subschema), f"{model_name}.{prop_name}"
+            self._merge_allof(_unwrap_nullable(subschema)), f"{model_name}.{prop_name}"
         )
         is_list = False
         max_items: int | None = None
@@ -392,7 +392,7 @@ class _JsonSchemaCompiler:
             if max_items == 1:
                 is_list = False
             items = subschema.get("items")
-            element = items if isinstance(items, dict) else {}
+            element = _unwrap_nullable(items) if isinstance(items, dict) else {}
             element = self._normalize_object(
                 self._merge_allof(element), f"{model_name}.{prop_name}[]"
             )
@@ -661,6 +661,26 @@ class _JsonSchemaCompiler:
 # ---------------------------------------------------------------------- #
 # Module-level helpers
 # ---------------------------------------------------------------------- #
+
+
+def _unwrap_nullable(schema: dict[str, Any]) -> dict[str, Any]:
+    """Collapse ``anyOf``/``oneOf`` of one real branch plus ``null`` into that branch.
+
+    This is how Pydantic (and most generators) spell an optional field —
+    ``anyOf: [{"$ref": ...}, {"type": "null"}]``. Left as a union it matched no
+    type rule and the field was typed ``str``, silently dropping the edge and
+    the referenced class. Keywords beside the union (description, examples,
+    default) are kept; the branch's own keywords win on conflict.
+    """
+    for keyword in ("anyOf", "oneOf"):
+        branches = schema.get(keyword)
+        if not isinstance(branches, list):
+            continue
+        real = [b for b in branches if isinstance(b, dict) and b.get("type") != "null"]
+        if len(real) == 1 and len(real) < len(branches):
+            siblings = {k: v for k, v in schema.items() if k != keyword}
+            return {**siblings, **real[0]}
+    return schema
 
 
 def _json_type(schema: dict[str, Any]) -> str | None:

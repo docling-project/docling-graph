@@ -640,6 +640,58 @@ def _merge_fields(
     return merged
 
 
+def _consolidate_identity(
+    fields: list[dict[str, Any]],
+    occurrences: _Occurrences,
+    model_name: str,
+    group_of: Sequence[int],
+    decisions: list[MergeDecision],
+) -> list[str]:
+    """Keep the identity the documents agree on; demote the alternatives.
+
+    Each document names its own identity for a class. Taking the union made a
+    composite out of synonyms — ``invoice_number`` from one document plus
+    ``invoice_no`` from another — and a composite identity is only complete
+    when a document fills ALL of its fields, so such classes lost most of
+    their nodes at extraction. The identity proposed by the most documents
+    wins (first seen on a tie); a genuinely composite identity survives
+    because it is proposed as one set by the same document.
+    """
+    proposed = [f["name"] for f in fields if f["role"] == "identity"]
+    if len(proposed) <= 1:
+        return proposed
+    votes: dict[frozenset[str], set[int]] = {}
+    first_seen: dict[frozenset[str], int] = {}
+    for position, (doc_index, candidate) in enumerate(occurrences):
+        keys = frozenset(canonical_key(f.name) for f in candidate.fields if f.role == "identity")
+        if keys:
+            votes.setdefault(keys, set()).add(group_of[doc_index])
+            first_seen.setdefault(keys, position)
+    if len(votes) <= 1:
+        return proposed
+    winner = max(votes, key=lambda keys: (len(votes[keys]), -first_seen[keys]))
+    kept = [name for name in proposed if canonical_key(name) in winner]
+    if not kept:
+        return proposed
+    for field in fields:
+        if field["role"] == "identity" and field["name"] not in kept:
+            field["role"] = "property"
+            decisions.append(
+                MergeDecision(
+                    kind="identity_demotion",
+                    model=model_name,
+                    field=field["name"],
+                    message=(
+                        f"alternative identity demoted to a property: "
+                        f"{', '.join(kept)} is the identity proposed by "
+                        f"{len(votes[winner])} of {len({g for gs in votes.values() for g in gs})} "
+                        "document(s) naming one"
+                    ),
+                )
+            )
+    return kept
+
+
 def _merge_class(
     key: str,
     occurrences: _Occurrences,
@@ -672,7 +724,7 @@ def _merge_class(
                 field["role"] = "property"
         identity_fields: list[str] = []
     else:
-        identity_fields = [f["name"] for f in fields if f["role"] == "identity"]
+        identity_fields = _consolidate_identity(fields, occurrences, name, group_of, decisions)
     model: dict[str, Any] = {
         "name": name,
         "kind": kind,

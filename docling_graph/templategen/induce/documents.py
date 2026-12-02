@@ -67,6 +67,7 @@ import re
 import threading
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, Mapping, Sequence, cast
 from urllib.parse import urlsplit
@@ -770,6 +771,37 @@ def _apply_pass2(
                 _apply_pass2_field(raw_field, cls, existing, prepared, stats)
 
 
+def _examples_fit_type(examples: Sequence[str], scalar: str) -> bool:
+    """True when every example parses as ``scalar`` (and there is at least one).
+
+    ``str`` always fits. Without examples there is no evidence for a narrower
+    type, so anything else is refused.
+    """
+    if scalar == "str":
+        return True
+    if not examples:
+        return False
+    for example in examples:
+        text = example.strip()
+        try:
+            if scalar == "int":
+                int(text)
+            elif scalar == "float":
+                float(text)
+            elif scalar == "bool":
+                if text.lower() not in {"true", "false", "yes", "no"}:
+                    return False
+            elif scalar == "date":
+                date.fromisoformat(text)
+            elif scalar == "datetime":
+                datetime.fromisoformat(text)
+            else:
+                return False
+        except ValueError:
+            return False
+    return True
+
+
 def _apply_pass2_field(
     raw_field: dict[str, Any],
     cls: ClassCandidate,
@@ -800,7 +832,10 @@ def _apply_pass2_field(
         if not target.description:
             target.description = description
         if target.role == "identity":
-            if scalar != "enum":
+            # An identity is retyped only when its own examples fit the type:
+            # "INV-2024-0113" typed as a date (or "φ = 0.10" as a float) fails
+            # validation at extraction and takes the whole node with it.
+            if scalar != "enum" and _examples_fit_type(target.examples, scalar):
                 target.type = scalar
         else:
             target.type = target.type if scalar == "enum" else scalar
