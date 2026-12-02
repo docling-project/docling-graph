@@ -74,6 +74,35 @@ jobs:
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  slim-install:
+    # The base install (docling-slim, no torch / no local docling models) must
+    # keep working for already-converted and Markdown inputs.
+    name: Base install without local models
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install base dependencies only
+        run: |
+          uv sync --no-default-groups
+          uv pip install pytest pytest-timeout pytest-asyncio
+
+      - name: Run conversion-free tests
+        env:
+          DOCLING_GRAPH_EXPECT_SLIM: "1"
+        run: uv run --no-sync pytest tests/slim
+
   type-check:
     name: Type checking
     runs-on: ubuntu-latest

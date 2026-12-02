@@ -24,6 +24,10 @@ def test_init_default_ocr(mock_chunker_class, mock_converter_class):
 
     assert processor.docling_config == "ocr"
     assert processor.chunker is None
+    # The converter is built on first use, not at construction.
+    mock_converter_class.assert_not_called()
+    assert processor.converter is mock_converter_class.return_value
+    assert processor.converter is mock_converter_class.return_value
     mock_converter_class.assert_called_once()
 
 
@@ -35,6 +39,8 @@ def test_init_vision(mock_chunker_class, mock_converter_class):
 
     assert processor.docling_config == "vision"
     assert processor.chunker is None
+    mock_converter_class.assert_not_called()
+    assert processor.converter is mock_converter_class.return_value
     mock_converter_class.assert_called_once()
 
 
@@ -472,8 +478,9 @@ def test_docling_serve_config_without_url_uses_local_converter(
     processor = DocumentProcessor(docling_serve_config={})
 
     mock_serve_class.assert_not_called()
-    mock_converter_class.assert_called_once()
     assert processor.serve_client is None
+    assert processor.converter is mock_converter_class.return_value
+    mock_converter_class.assert_called_once()
 
 
 @patch("docling_graph.core.extractors.document_processor.DocumentConverter")
@@ -530,3 +537,59 @@ def test_set_llm_input_format_without_chunker(mock_chunker_class, mock_converter
     processor.set_llm_input_format("doclang")
     assert processor.llm_input_format == "doclang"
     assert processor.chunker is None
+
+
+# ---------------------------------------------------------------------------
+# Conversion-free installs (docling-slim, no local models)
+# ---------------------------------------------------------------------------
+
+
+@patch("docling_graph.core.extractors.document_processor.DocumentConverter")
+def test_remote_conversion_never_builds_a_local_converter(mock_converter_class):
+    with patch("docling_graph.core.extractors.document_processor.DoclingServeClient"):
+        processor = DocumentProcessor(docling_serve_config={"base_url": "http://serve:5001"})
+
+    assert processor.converter is None
+    mock_converter_class.assert_not_called()
+
+
+@patch(
+    "docling_graph.core.extractors.document_processor.local_model_conversion_available",
+    return_value=False,
+)
+@patch("docling_graph.core.extractors.document_processor.DocumentConverter")
+def test_pdf_without_local_models_gives_an_actionable_error(mock_converter_class, _available):
+    from docling_graph.exceptions import ConfigurationError
+
+    processor = DocumentProcessor()
+
+    with pytest.raises(ConfigurationError, match="local docling models") as excinfo:
+        processor.convert_to_docling_doc("report.PDF")
+
+    assert "docling-graph[docling]" in excinfo.value.details["install_command"]
+    mock_converter_class.assert_not_called()  # failed before loading anything
+
+
+@patch(
+    "docling_graph.core.extractors.document_processor.local_model_conversion_available",
+    return_value=False,
+)
+@patch("docling_graph.core.extractors.document_processor.DocumentConverter")
+def test_markdown_converts_without_local_models(mock_converter_class, _available, mock_docling_doc):
+    mock_converter_class.return_value.convert.return_value.document = mock_docling_doc
+    processor = DocumentProcessor()
+
+    assert processor.convert_to_docling_doc("notes.md") is mock_docling_doc
+
+
+@patch("docling_graph.core.extractors.document_processor.DocumentConverter")
+def test_missing_format_backend_is_reported_as_missing_install(mock_converter_class):
+    from docling_graph.exceptions import ConfigurationError
+
+    mock_converter_class.return_value.convert.side_effect = ModuleNotFoundError(
+        "No module named 'torch'"
+    )
+    processor = DocumentProcessor()
+
+    with pytest.raises(ConfigurationError, match="local docling models"):
+        processor.convert_to_docling_doc("scan.unknownext")

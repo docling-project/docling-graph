@@ -70,14 +70,19 @@ This toolkit supports two extraction paths: **local VLM extraction** via Docling
 ### Installation
 
 ```bash
+pip install "docling-graph[docling]"
+```
+
+This installs the package with LiteLLM for remote and local LLM providers, plus the full Docling stack to convert PDFs, images and Office documents on your machine.
+
+If your documents are already converted — DoclingDocument JSON, DocLang or Markdown — or you convert them remotely with [docling-serve](https://github.com/docling-project/docling-serve), the base install is enough and skips PyTorch and the Docling models entirely (about 0.6 GB instead of several GB):
+```bash
 pip install docling-graph
 ```
 
-This installs the core package with LiteLLM for remote and local LLM providers.
-
 VLM backend support requires the `vlm` extra:
 ```bash
-pip install "docling-graph[vlm]
+pip install "docling-graph[vlm]"
 ```
 
 For detailed installation instructions (including optional extras and GPU setup), see [Installation Guide](https://docling-project.github.io/docling-graph/fundamentals/installation/).
