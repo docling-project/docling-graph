@@ -42,9 +42,15 @@ The documents are converted with Docling, then the LLM proposes classes, fields,
 
 Both strategies run the exact same evidence gates, cross-document merge, and rulebook repair.
 
+**One vocabulary across documents.** The first document is analysed on its own; every later document is shown the class names, identity fields and field names already found and asked to reuse them for the same concepts. Without this, each document names things its own way (`Supplier` / `Vendor`, `invoice_number` / `invoice_no`) and the merge — which is by exact name — keeps every variant. When documents still disagree on a class's identity, the one most documents propose wins and the others become ordinary properties, instead of forming a composite identity no single document can fill.
+
+**Grounding gates.** Besides identity examples, enum members and class evidence quotes must also occur in the source text; an enum whose members are all absent becomes a plain string field. An identity field is only given a narrower type (`date`, `float`, ...) when its own examples parse as that type.
+
+**Failures are isolated.** If one document's induction fails after its retry, it is listed in the report (`failed_units`) and the template is built from the others. Only when the first documents all fail with none succeeding does the run stop, with the underlying error. A retry tells the model what was wrong with its previous answer, and a fields pass that skips some classes is asked again for just those.
+
 If a pass's output overflows the model's `max_tokens` budget, the call is retried once with a doubled budget (capped at half the context window); a fields pass that still overflows is split into smaller class batches automatically. The fields pass is also **pre-sized** against the model's output budget (~1500 output tokens per class), so small-budget models make more, smaller calls instead of truncating. Persistent truncation warnings mean the model's output budget is too small for your documents — raise `llm_overrides.max_output_tokens` in `config.yaml` or switch to a larger model.
 
-Induction LLM calls run **concurrently** (`--workers`, default `templategen.workers` = 4): documents in parallel, and fields batches in parallel within each document. Results are deterministic regardless of the worker count — candidates merge in source order and batch payloads apply in batch order. Use `--workers 1` for strictly sequential calls (e.g. against rate-limited APIs).
+Induction LLM calls run **concurrently** (`--workers`, default `templategen.workers` = 4): documents in parallel, and fields batches in parallel within each document. Candidates merge in source order and batch payloads apply in batch order; which earlier documents a unit can see (and therefore reuse names from) does depend on the worker count, since units of the same parallel wave do not see each other. Use `--workers 1` for strictly sequential calls (e.g. against rate-limited APIs).
 
 **Scale** is handled by two mechanisms sharing one "induction unit" abstraction:
 

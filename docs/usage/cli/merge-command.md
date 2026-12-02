@@ -59,6 +59,21 @@ uv run docling-graph merge a/ b/ --template templates.invoices.InvoiceDocument
 | `--strict-template-check / --no-strict-template-check` | strict | Fail (vs warn) when inputs were extracted with different template schemas, or when a passed `--template` doesn't match the inputs |
 | `--report / --no-report` | on | Write `merge_report.json` + `report.md` |
 | `--open / --no-open` | off | Open the interactive graph visualization after merging |
+| `--inputs-file` | — | Text file listing one input per line (blank lines and `#` comments ignored; relative entries are relative to the file), appended after any positional inputs. Use it for merges too large for a command line |
+| `--html / --no-html` | auto | Write the interactive `graph.html`. By default it is written unless the merged graph exceeds 20,000 nodes, where a browser view is no longer usable |
+
+### Large merges
+
+Merging thousands of graphs works with the same command; a few things change at that scale:
+
+```bash
+ls -d outputs/run_*/ > runs.txt
+docling-graph merge --inputs-file runs.txt --export-format cypher -o merged/
+```
+
+- **Time and memory.** All inputs are loaded in memory. On a synthetic benchmark of 10,000 graphs of about 50 nodes each (roughly 500,000 input nodes) the merge takes well under a minute and peaks around 2.7 GB.
+- **Cypher export is batched.** A merge writes `graph.cypher` as `UNWIND` batches of 1,000 rows per label and per relationship type instead of one statement per node, which is what makes loading a large graph into Neo4j practical. The script stays idempotent.
+- **Shared entities converge.** When a later document disagrees with the first occurrence of an entity (say, a different address for the same supplier), it is split off as before — but further documents that agree with that split now join it instead of each becoming a separate node. Classes whose identity is only locally unique (line numbers, positions) are detected from the corpus and are never joined across documents.
 
 ---
 
