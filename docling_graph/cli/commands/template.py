@@ -507,6 +507,18 @@ def _log_induction_report(report: "InductionReport", gen_report: _GenerationRepo
             extra={"component": "TemplateInduction"},
         )
         detail.append(f"skipped by saturation stop: {', '.join(report.skipped_saturated)}")
+    if report.failed_units:
+        logger.warning(
+            "Induction failed for %d of %d unit(s); the template was built from the rest: %s",
+            len(report.failed_units),
+            report.units_total,
+            ", ".join(report.failed_units),
+            extra={"component": "TemplateInduction"},
+        )
+        detail.extend(
+            f"induction failed (unit ignored): {name} — {error}"
+            for name, error in report.failed_units.items()
+        )
     gen_report.add("Induction report", detail)
     if report.merge.decisions:
         decision_lines = [
