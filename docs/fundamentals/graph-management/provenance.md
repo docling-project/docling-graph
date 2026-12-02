@@ -88,7 +88,9 @@ The whole document is the fallback answer for the root node and, for the **direc
 }
 ```
 
-This is a fallback, not a fixed fate: before settling for document scope, the binder also tries the node's other short, distinctive `str` fields (not just its identity). A root whose id is generic (`document_number`) but whose `assureur`/`title` field is a distinctive phrase found verbatim in the text is pinned to that exact chunk instead — same locator, same guards (below), applied to a wider set of fields. Document scope only survives when nothing on the node is distinctive enough to locate.
+This is a fallback, not a fixed fate: before settling for document scope, the binder also tries the node's other short, distinctive `str` fields (not just its identity). A root whose id is generic (`document_number`) but whose `assureur`/`title` field is a distinctive phrase found verbatim in the text is pinned to that exact chunk instead — same locator, same guards (below), applied to a wider set of fields. Document scope only survives when nothing on the node is distinctive enough to locate. A field qualifies only when its value belongs to this node alone — enum/literal fields, and values shared with another instance of the same class, are skipped, since they would pin the node to wherever the word happens to appear.
+
+The locator matches whole terms only (`KX-100` is not found inside `KX-1007`), tolerates whitespace differences such as table-cell padding or line breaks, and locates a composite identity where its parts appear together. An identifier printed in too many chunks to be distinctive on its own (a section title repeated in every chunk's heading trail) is narrowed to the chunks where the extraction observed the node, rather than dropped.
 
 ### 4. Unresolved (dense only)
 
@@ -232,7 +234,7 @@ Provenance survives every graph-building step without affecting node identity:
 
 - **Skeleton dedup / reconciliation** (dense): when two skeleton entries collapse into one, their anchors union and the absorbed identity is recorded in `merged_from` — never silently dropped.
 - **Orphan rescue ladder** (dense): a synthetic placeholder/bucket parent inherits its rescued children's anchors as `derived` evidence.
-- **[Graph cleanup](graph-conversion.md#automatic-cleanup)**: when `GraphCleaner` merges two content-identical nodes, their `__provenance__` views are unioned rather than one being discarded — and `__provenance__` is excluded from the content hash that drives dedup, so two entities with identical data but different anchors still merge correctly.
+- **[Graph cleanup](graph-conversion.md#automatic-cleanup)**: when `GraphCleaner` merges two content-identical nodes, their `__provenance__` views are unioned rather than one being discarded (an exact location is kept as is when the other view is only approximate, so vague chunks are never presented as exact) — and `__provenance__` is excluded from the content hash that drives dedup, so two entities with identical data but different anchors still merge correctly.
 
 Provenance never contributes to node identity (`graph_id_fields`) or content hashing — attaching or unioning a `__provenance__` view can never fork or merge a node that wouldn't otherwise fork or merge.
 

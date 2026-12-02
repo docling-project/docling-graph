@@ -355,6 +355,40 @@ class TestDirectContractBinding:
         assert emp_view["chunks"] == [1]
         assert stats["bound_verbatim"] >= 1
 
+    def test_value_shared_by_siblings_is_not_used_as_a_locator(self):
+        # Both employees carry the same last name: it identifies neither, so
+        # neither may be pinned to the chunk where the name happens to appear.
+        ledger = self._direct_ledger({0: "intro paragraph", 1: "the Zylkowski family firm"})
+        company = SampleCompany(
+            company_name="Acme",
+            industry="Robotics",
+            founded_year=1999,
+            employees=[
+                SamplePerson(first_name="Jane", last_name="Zylkowski", email="ghost@nowhere.test"),
+                SamplePerson(first_name="Piotr", last_name="Zylkowski", email="other@nowhere.test"),
+            ],
+        )
+        graph, registry, _stats = _convert_with_binding(company, ledger)
+        for employee in company.employees:
+            view = graph.nodes[registry.get_node_id(employee)][PROVENANCE_NODE_ATTR]
+            assert view.get("scope") == "document"
+
+
+class TestViewMerge:
+    def test_exact_location_is_not_widened_by_an_approximate_one(self):
+        from docling_graph.core.provenance.identity import merge_compact_views
+
+        exact = {"document_id": "d", "match": "verbatim", "chunks": [4], "pages": [2]}
+        vague = {
+            "document_id": "d",
+            "match": "observed",
+            "chunks": [1, 2, 3],
+            "pages": [1],
+            "approximate": True,
+        }
+        assert merge_compact_views(exact, vague) == exact
+        assert merge_compact_views(vague, exact) == exact
+
 
 class TestCleanerProvenanceUnion:
     def _node_attrs(self, name: str, prov: dict) -> dict:
