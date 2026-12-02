@@ -226,9 +226,11 @@ nvidia-smi
 ### Base Installation
 
 ```
-Core Package:           ~500 MB
-Python Dependencies:    ~2 GB
-Total:                  ~2.5 GB
+Base install (pip install docling-graph):
+  already-converted inputs, no PyTorch       ~0.6 GB
+
+With local conversion (docling-graph[docling]):
+  Docling, PyTorch, layout/OCR/table models  ~5-6 GB
 ```
 
 ### With Models

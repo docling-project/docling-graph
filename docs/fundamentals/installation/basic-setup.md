@@ -358,8 +358,8 @@ After installation, verify:
 ### Disk Usage
 
 ```
-Minimal install:     ~2.5 GB
-Full install:        ~5 GB
+Base install:        ~0.6 GB (no PyTorch; already-converted inputs)
+With [docling]:      ~5-6 GB (local conversion of PDFs, images, Office files)
 With models:         ~20 GB (varies by model)
 ```
 

@@ -18,7 +18,10 @@ The **docling-graph CLI** provides command-line tools for document-to-graph conv
 ### Installation
 
 ```bash
-pip install docling-graph
+# Includes local conversion of PDFs, images and Office documents.
+# For already-converted inputs (Markdown, DoclingDocument JSON, DocLang),
+# the lighter `pip install docling-graph` is enough.
+pip install "docling-graph[docling]"
 
 # Verify installation
 docling-graph --version
