@@ -183,3 +183,48 @@ def test_script_specific_marks_stay_distinct_in_identifiers(a, b):
 )
 def test_identifier_folding_still_matches(a, b):
     assert canonicalize_identity_for_dedup("code", a) == canonicalize_identity_for_dedup("code", b)
+
+
+# ---------------------------------------------------------------------------
+# Digit groups stay delimited; word-edge punctuation does not matter
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [("1.5", "15"), ("1.10", "11.0"), ("2024-001", "2024001"), ("v1.2", "v12"), ("3/4", "34")],
+)
+def test_distinct_numbers_do_not_collide_in_identifiers(a, b):
+    assert canonicalize_identity_for_dedup("code", a) != canonicalize_identity_for_dedup("code", b)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("INV-2024-001", "inv 2024/001"),
+        ("INV-2024-001", "INV_2024_001"),
+        ("1.5", "1,5"),
+        ("Run-1", "run_1"),
+        ("FIG. 4", "Fig 4"),
+        ("A.B.", "ab"),
+    ],
+)
+def test_separator_choice_still_does_not_matter_in_identifiers(a, b):
+    assert canonicalize_identity_for_dedup("code", a) == canonicalize_identity_for_dedup("code", b)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("ACME Inc.", "ACME Inc"),
+        ("Smith, John", "Smith John"),
+        ('"Acme" (Lyon)', "Acme Lyon"),
+    ],
+)
+def test_word_edge_punctuation_is_ignored_in_names(a, b):
+    assert normalize_entity_name(a) == normalize_entity_name(b)
+    assert normalize_entity_name(a)
+
+
+def test_punctuation_only_name_normalizes_to_empty():
+    assert normalize_entity_name("...") == ""
