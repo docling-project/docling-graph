@@ -473,3 +473,68 @@ def test_build_node_catalog_prunes_self_loops_and_mutual_cycles() -> None:
 def test_get_model_for_path_is_cycle_safe() -> None:
     assert get_model_for_path(_RecursiveRoot, "material") is _RecursiveMaterial
     assert get_model_for_path(_RecursiveRoot, "a.partner") is _MutualB
+
+
+# ---------------------------------------------------------------------------
+# $defs pruning: a projected schema must not carry removed children's defs
+# ---------------------------------------------------------------------------
+
+
+class _Leaf(BaseModel):
+    model_config = ConfigDict(graph_id_fields=["code"])
+    code: str
+    payload: str = Field(default="", description="x" * 500)
+
+
+class _Branch(BaseModel):
+    model_config = ConfigDict(graph_id_fields=["name"])
+    name: str
+    leaves: list[_Leaf] = Field(default_factory=list)
+
+
+class _Address(BaseModel):
+    model_config = ConfigDict(is_entity=False)
+    city: str = ""
+
+
+class _DefsRoot(BaseModel):
+    model_config = ConfigDict(graph_id_fields=["title"])
+    title: str
+    address: _Address | None = None
+    branches: list[_Branch] = Field(default_factory=list)
+
+
+def test_projected_fill_schema_prunes_defs_of_removed_children() -> None:
+    catalog = build_node_catalog(_DefsRoot)
+    root_spec = next(n for n in catalog.nodes if n.path == "")
+    schema = json.loads(build_projected_fill_schema(_DefsRoot, root_spec, catalog))
+    # Child entities are filled by their own path; their definitions must go.
+    assert "_Branch" not in schema.get("$defs", {})
+    assert "_Leaf" not in schema.get("$defs", {})
+    # The inline component is still referenced by a kept field, so it stays.
+    assert "_Address" in schema["$defs"]
+    assert "x" * 500 not in json.dumps(schema)
+
+
+def test_projected_fill_schema_drops_defs_key_when_nothing_is_referenced() -> None:
+    catalog = build_node_catalog(_DefsRoot)
+    branch_spec = next(n for n in catalog.nodes if n.path == "branches[]")
+    schema = json.loads(build_projected_fill_schema(_DefsRoot, branch_spec, catalog))
+    assert "$defs" not in schema
+    assert set(schema["properties"]) == {"name"}
+
+
+def test_prune_unreferenced_defs_keeps_transitive_references() -> None:
+    schema = {
+        "properties": {"a": {"$ref": "#/$defs/A"}},
+        "$defs": {
+            "A": {"properties": {"b": {"items": {"$ref": "#/$defs/B"}}}},
+            "B": {"type": "object"},
+            "Unused": {"properties": {"c": {"$ref": "#/$defs/AlsoUnused"}}},
+            "AlsoUnused": {"type": "object"},
+        },
+    }
+    pruned = catalog_mod.prune_unreferenced_defs(schema)
+    assert set(pruned["$defs"]) == {"A", "B"}
+    # The input is not mutated.
+    assert set(schema["$defs"]) == {"A", "B", "Unused", "AlsoUnused"}
