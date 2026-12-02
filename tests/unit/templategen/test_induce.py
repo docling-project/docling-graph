@@ -1758,3 +1758,56 @@ def test_unknown_strategy_rejected():
         induce_spec_from_documents(
             [DocumentContent(name="x.md", text=GATE_DOC)], _register_llm(), strategy="magic"
         )
+
+
+# ---------------------------------------------------------------------------
+# Unit failure isolation
+# ---------------------------------------------------------------------------
+
+
+class _FailingForDocLLM(_ConstantLLM):
+    """Fails every call whose prompt carries one of the poisoned markers."""
+
+    def __init__(self, by_pass: dict[str, Any], poisoned: set[str]) -> None:
+        super().__init__(by_pass)
+        self.poisoned = poisoned
+
+    def __call__(self, *, prompt: dict[str, str], schema_json: str, context: str) -> Any:
+        if any(marker in prompt["user"] for marker in self.poisoned):
+            raise ClientError("invalid JSON from model")
+        return super().__call__(prompt=prompt, schema_json=schema_json, context=context)
+
+
+def _marked_corpus(count: int) -> list[DocumentContent]:
+    return [
+        DocumentContent(name=f"doc{i:02d}.md", text=f"{GATE_DOC}\n\nMARKER-{i:02d}")
+        for i in range(count)
+    ]
+
+
+def _failing_llm(poisoned: set[str]) -> _FailingForDocLLM:
+    return _FailingForDocLLM(_register_llm().by_pass, poisoned)
+
+
+def test_a_failed_unit_is_isolated_and_reported():
+    llm = _failing_llm({"MARKER-01"})
+    spec, report = induce_spec_from_documents(_marked_corpus(3), llm, workers=1)
+    assert spec.root == "Register"
+    assert list(report.failed_units) == ["doc01.md"]
+    assert "invalid JSON" in report.failed_units["doc01.md"]
+    assert [doc.name for doc in report.documents] == ["doc00.md", "doc02.md"]
+
+
+def test_a_failed_unit_is_isolated_in_a_parallel_wave():
+    llm = _failing_llm({"MARKER-00", "MARKER-02"})
+    spec, report = induce_spec_from_documents(_marked_corpus(4), llm, workers=4)
+    assert spec.root == "Register"
+    assert sorted(report.failed_units) == ["doc00.md", "doc02.md"]
+
+
+def test_failure_before_any_success_still_raises_the_real_cause():
+    llm = _failing_llm({"MARKER-"})
+    with pytest.raises((ClientError, ExtractionError), match=r"invalid JSON|failed"):
+        induce_spec_from_documents(_marked_corpus(3), llm, workers=1)
+    # Fail fast: the remaining units were not attempted after the first one.
+    assert llm.contexts == []

@@ -73,7 +73,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from docling_graph.exceptions import ExtractionError
+from docling_graph.exceptions import ClientError, DoclingGraphError, ExtractionError
 from docling_graph.logging_utils import get_component_logger
 
 from ..linter import LintReport, repair_draft
@@ -526,6 +526,9 @@ class InductionReport(BaseModel):
     skipped_saturated: list[str] = Field(default_factory=list)
     """Units never induced because the schema stopped changing
     (:data:`SATURATION_STREAK` consecutive quiet units)."""
+    failed_units: dict[str, str] = Field(default_factory=dict)
+    """Units whose induction failed after its retries (unit name -> error).
+    The run continued without them; the template reflects the other units."""
 
 
 # ---------------------------------------------------------------------------
@@ -1232,8 +1235,11 @@ def induce_spec_from_documents(
 
     Raises:
         ValueError: ``sources`` is empty, or ``strategy`` is unknown.
-        ExtractionError: No source yielded usable text, or a pass failed
-            after its retry (including the no-progress guard).
+        ExtractionError: No source yielded usable text, or induction failed
+            (a pass failing after its retry, including the no-progress
+            guard) before ANY unit succeeded. Once one unit has succeeded,
+            later unit failures are isolated: the unit is recorded in
+            ``InductionReport.failed_units`` and the run continues.
         TemplateLintError: ``strict=True`` and the draft required repairs.
     """
     if not sources:
@@ -1324,20 +1330,45 @@ def induce_spec_from_documents(
     # streak (units adding no new classes and ~no new fields, evaluated in
     # processing order) decides whether the rest is worth paying for.
     results: dict[int, DocumentCandidates] = {}
+    failed_units: dict[str, str] = {}
     seen_classes: set[str] = set()
     seen_fields: set[tuple[str, str]] = set()
     quiet_streak = 0
     position = 0
+
+    def induce_isolated(unit_index: int) -> DocumentCandidates | DoclingGraphError:
+        """One unit's failure must not discard what the other units cost."""
+        try:
+            return induce(unit_index)
+        except (ExtractionError, ClientError) as error:
+            return error
+
     while position < len(processing):
         wave = processing[position : position + wave_size]
         if len(wave) > 1:
             with ThreadPoolExecutor(max_workers=len(wave)) as pool:
-                wave_results = list(pool.map(induce, wave))
+                wave_results = list(pool.map(induce_isolated, wave))
         else:
-            wave_results = [induce(wave[0])]
-        for unit_index, candidates in zip(wave, wave_results, strict=True):
-            results[unit_index] = candidates
-            new_classes, new_fields = _unit_novelty(candidates, seen_classes, seen_fields)
+            wave_results = [induce_isolated(wave[0])]
+        for unit_index, outcome in zip(wave, wave_results, strict=True):
+            if isinstance(outcome, DoclingGraphError):
+                if not any(result.classes for result in results.values()) and all(
+                    isinstance(other, DoclingGraphError) for other in wave_results
+                ):
+                    # Nothing has succeeded yet and this whole wave failed:
+                    # most likely a systemic problem (credentials, endpoint,
+                    # a model that cannot produce the format). Fail fast with
+                    # the real cause instead of burning the remaining units.
+                    raise outcome
+                name = units[unit_index][0].name
+                failed_units[name] = str(outcome)
+                logger.warning("Induction failed for %s; continuing without it: %s", name, outcome)
+                # Neither new structure nor evidence of saturation: the quiet
+                # streak is left untouched.
+                results[unit_index] = DocumentCandidates(name=name)
+                continue
+            results[unit_index] = outcome
+            new_classes, new_fields = _unit_novelty(outcome, seen_classes, seen_fields)
             quiet = new_classes == 0 and new_fields <= _QUIET_NEW_FIELDS_MAX
             quiet_streak = quiet_streak + 1 if quiet else 0
         position += len(wave)
@@ -1358,7 +1389,7 @@ def induce_spec_from_documents(
     # Merge in SOURCE order regardless of processing order: precedence
     # semantics (first-seen names, descriptions) stay the caller's order.
     induced = sorted(processing[:position])
-    document_stats = [units[i][2] for i in induced]
+    document_stats = [units[i][2] for i in induced if units[i][0].name not in failed_units]
     per_document = [results[i] for i in induced if results[i].classes]
     doc_groups = [units[i][1] for i in induced if results[i].classes]
 
@@ -1388,5 +1419,6 @@ def induce_spec_from_documents(
         units_total=len(units),
         skipped_capped=skipped_capped,
         skipped_saturated=skipped_saturated,
+        failed_units=failed_units,
     )
     return spec, report
