@@ -14,9 +14,15 @@ Preserves:
 import re
 from typing import List, Union
 
+from docling_core.transforms.chunker.hierarchical_chunker import (
+    ChunkingDocSerializer,
+    ChunkingSerializerProvider,
+)
 from docling_core.transforms.chunker.hybrid_chunker import HybridChunker
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
 from docling_core.transforms.chunker.tokenizer.openai import OpenAITokenizer
+from docling_core.transforms.serializer.base import BaseDocSerializer
+from docling_core.transforms.serializer.markdown import MarkdownTableSerializer
 from docling_core.types.doc import DoclingDocument
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -45,6 +51,20 @@ def _raise_tokenizer_max_length(
     new_max = max(chunk_max_tokens, _TOKENIZER_COUNTING_MAX_LENGTH)
     if current < new_max:
         hf_tokenizer.model_max_length = new_max
+
+
+class MarkdownTableSerializerProvider(ChunkingSerializerProvider):
+    """Chunking serializer that keeps tables as Markdown tables.
+
+    The chunker's stock serializer flattens a table into "row, column = value."
+    sentences. That reads poorly for extraction: values pick up the sentence's
+    full stop, and a table split across chunks is cut mid-row with no header.
+    With real Markdown rows the chunker splits between rows and repeats the
+    header in every piece.
+    """
+
+    def get_serializer(self, doc: DoclingDocument) -> BaseDocSerializer:
+        return ChunkingDocSerializer(doc=doc, table_serializer=MarkdownTableSerializer())
 
 
 class DocumentChunker:
@@ -79,6 +99,9 @@ class DocumentChunker:
         self.tokenizer_name = tokenizer_name
         self.chunk_max_tokens = chunk_max_tokens
         self.merge_peers = merge_peers
+        self._serializer_label = "doclang" if serializer_provider is not None else "markdown"
+        if serializer_provider is None:
+            serializer_provider = MarkdownTableSerializerProvider()
         self.serializer_provider = serializer_provider
 
         # Initialize tokenizer (library API uses max_tokens)
@@ -114,9 +137,8 @@ class DocumentChunker:
         chunker_kwargs: dict[str, object] = {
             "tokenizer": self.tokenizer,
             "merge_peers": merge_peers,
+            "serializer_provider": serializer_provider,
         }
-        if serializer_provider is not None:
-            chunker_kwargs["serializer_provider"] = serializer_provider
         self.chunker = HybridChunker(**chunker_kwargs)
 
         logger.info(
@@ -124,7 +146,7 @@ class DocumentChunker:
             tokenizer_name,
             chunk_max_tokens,
             merge_peers,
-            "doclang" if serializer_provider is not None else "markdown",
+            self._serializer_label,
         )
 
     def chunk_document(self, document: DoclingDocument) -> List[str]:
