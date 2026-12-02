@@ -22,16 +22,51 @@ from ..validators import validate_export_format, validate_merge_conflicts, valid
 
 logger = logging.getLogger(__name__)
 DEFAULT_OUTPUT_DIR = Path("outputs")
+# Above this many nodes the interactive HTML view is skipped unless forced.
+HTML_AUTO_NODE_LIMIT = 20_000
+
+
+def _collect_inputs(inputs: list[Path] | None, inputs_file: Path | None) -> list[Path]:
+    """Positional inputs followed by the entries of ``--inputs-file``."""
+    collected = list(inputs or [])
+    if inputs_file is not None:
+        if not inputs_file.is_file():
+            rich_print(f"[bold red]Error:[/bold red] inputs file not found: {inputs_file}")
+            raise typer.Exit(code=1)
+        for line in inputs_file.read_text(encoding="utf-8").splitlines():
+            entry = line.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            path = Path(entry).expanduser()
+            # Relative entries are relative to the list file, so a manifest
+            # can be moved together with the runs it names.
+            collected.append(path if path.is_absolute() else inputs_file.parent / path)
+    if not collected:
+        rich_print(
+            "[bold red]Error:[/bold red] no inputs: pass run directories / graph.json "
+            "files, or --inputs-file"
+        )
+        raise typer.Exit(code=1)
+    return collected
 
 
 def merge_command(
     inputs: Annotated[
-        list[Path],
+        list[Path] | None,
         typer.Argument(
             help="Run directories or graph.json exports to merge, in precedence "
             "order (the first graph is the base)."
         ),
-    ],
+    ] = None,
+    inputs_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--inputs-file",
+            help="Text file listing one input per line (blank lines and '#' "
+            "comments ignored), appended after any positional inputs. Use it "
+            "for large merges that do not fit on a command line.",
+        ),
+    ] = None,
     output: Annotated[
         Path | None,
         typer.Option(
@@ -119,6 +154,15 @@ def merge_command(
         bool,
         typer.Option("--open/--no-open", help="Open the interactive graph in the browser."),
     ] = False,
+    html: Annotated[
+        bool | None,
+        typer.Option(
+            "--html/--no-html",
+            help="Write the interactive graph.html. Default: written unless the "
+            f"merged graph exceeds {HTML_AUTO_NODE_LIMIT} nodes, where a browser "
+            "view is no longer usable.",
+        ),
+    ] = None,
 ) -> None:
     """
     Merge multiple exported knowledge graphs into one, deterministically.
@@ -139,6 +183,7 @@ def merge_command(
         # Apply human-confirmed alias merges from a previous report
         docling-graph merge a/ b/ --alias-decisions decisions.json -o merged/
     """
+    inputs = _collect_inputs(inputs, inputs_file)
     precedence = validate_merge_precedence(precedence)
     conflicts = validate_merge_conflicts(conflicts)
     if export_format is not None:
@@ -210,7 +255,9 @@ def merge_command(
         if export_format == "csv":
             CSVExporter().export(graph, graph_dir)
         elif export_format == "cypher":
-            CypherExporter().export(graph, graph_dir / "graph.cypher")
+            # Merged graphs are the large ones: batch the script so loading it
+            # is a few hundred statements instead of one per node and edge.
+            CypherExporter(batch_size=1000).export(graph, graph_dir / "graph.cypher")
 
         merger.write_provenance_sidecars(graph_dir / "provenance")
 
@@ -222,8 +269,22 @@ def merge_command(
                 source_model_count=len(merge_report.sources),
             )
 
-        html_path = graph_dir / "graph.html"
-        InteractiveVisualizer().save_cytoscape_graph(graph, html_path, open_browser=open_browser)
+        write_html = html
+        if write_html is None:
+            write_html = graph.number_of_nodes() <= HTML_AUTO_NODE_LIMIT
+            if not write_html:
+                logger.info(
+                    "Skipping graph.html: %s nodes exceed the %s-node limit for an "
+                    "interactive view (pass --html to force it)",
+                    graph.number_of_nodes(),
+                    HTML_AUTO_NODE_LIMIT,
+                    extra={"component": "Merge"},
+                )
+        if write_html:
+            html_path = graph_dir / "graph.html"
+            InteractiveVisualizer().save_cytoscape_graph(
+                graph, html_path, open_browser=open_browser
+            )
     except Exception as e:
         rich_print(f"[bold red]Error:[/bold red] {type(e).__name__}: {e}")
         if manager is not None:

@@ -259,3 +259,50 @@ class TestCreateStyleAgainstNeo4j(Neo4jSuite):
         load_script(driver, path)
         with pytest.raises(neo4j.exceptions.ConstraintError):
             load_script(driver, path)
+
+
+class TestBatchedScriptAgainstNeo4j(Neo4jSuite):
+    """UNWIND-batched scripts must load the same graph as per-statement ones."""
+
+    @staticmethod
+    def _export(graph: nx.DiGraph, tmp_path: Path, style: str = "merge") -> Path:
+        path = tmp_path / f"graph_{style}_batched.cypher"
+        CypherExporter(style=style, batch_size=2).export(graph, path)
+        return path
+
+    def test_batched_first_load_matches_source_graph(self, driver, tmp_path):
+        graph = build_graph()
+        load_script(driver, self._export(graph, tmp_path))
+        assert counts(driver) == (graph.number_of_nodes(), graph.number_of_edges())
+
+    def test_batched_reload_is_idempotent(self, driver, tmp_path):
+        graph = build_graph()
+        path = self._export(graph, tmp_path)
+        load_script(driver, path)
+        load_script(driver, path)
+        assert counts(driver) == (graph.number_of_nodes(), graph.number_of_edges())
+
+    def test_batched_properties_round_trip(self, driver, tmp_path):
+        load_script(driver, self._export(build_graph(), tmp_path))
+        with driver.session() as session:
+            record = session.run("MATCH (m:Measurement {id: 'm1'}) RETURN m").single()
+            rel = session.run("MATCH ()-[r:HAS_MEASUREMENT]->() RETURN r.weight AS w").single()
+        node = record["m"]
+        assert node["value"] == 3.14
+        assert node["count"] == 42
+        assert node["verified"] is True
+        assert node["tags"] == ["shear", "yield"]
+        assert rel["w"] == 0.9
+
+    def test_also_labels_become_relationships(self, driver, tmp_path):
+        graph = build_graph()
+        graph.edges["p1", "a1"]["also_labels"] = ["WRITTEN_BY"]
+        load_script(driver, self._export(graph, tmp_path))
+        with driver.session() as session:
+            types = sorted(
+                r["t"]
+                for r in session.run(
+                    "MATCH (:Paper {id: 'p1'})-[r]->(:Author {id: 'a1'}) RETURN type(r) AS t"
+                )
+            )
+        assert types == ["AUTHORED_BY", "WRITTEN_BY"]
