@@ -127,6 +127,12 @@ class LLMClientProtocol(Protocol):
             response_top_level: Expected JSON root type (object/array) for structured mode.
             response_schema_name: Schema name used in provider response_format payload.
 
+        Implementations may additionally declare ``max_tokens: int | None = None``
+        to accept a per-call output budget. Callers detect the parameter and use
+        it for truncation retries; without it they fall back to temporarily
+        swapping the client's shared generation setting, which is not safe
+        under concurrent calls.
+
         Returns:
             Parsed JSON dictionary from the LLM response.
         """

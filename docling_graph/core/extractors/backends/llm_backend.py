@@ -9,9 +9,11 @@ import ast
 import copy
 import gc
 import hashlib
+import inspect
 import json
 import os
 import re
+import threading
 from functools import lru_cache
 from typing import Any, Literal, Mapping, Type, cast, get_args
 
@@ -62,7 +64,13 @@ class LlmBackend:
         # from the shared config dict so direct and dense prompts can be framed.
         self.llm_input_format = str(self._dense_config_raw.get("llm_input_format", "markdown"))
         self.trace_data: Any = None  # Set by strategy when config.debug is True
-        self.last_call_diagnostics: dict[str, Any] = {}
+        # Per-thread: dense extraction calls this backend from a worker pool,
+        # and each worker must read back the diagnostics of ITS OWN call.
+        self._thread_state = threading.local()
+        self.last_call_diagnostics = {}
+        # Serializes the legacy max_tokens swap used for clients whose
+        # get_json_response has no per-call max_tokens parameter.
+        self._max_tokens_swap_lock = threading.Lock()
         # Terminal Pydantic error set from the most recent failed validation
         # (empty after a successful one); persisted to debug artifacts so a
         # discarded extraction is never opaque.
@@ -100,6 +108,31 @@ class LlmBackend:
             self.client.__class__.__name__,
             model_attr or "unknown",
         )
+
+    @property
+    def last_call_diagnostics(self) -> dict[str, Any]:
+        """Diagnostics of the calling thread's most recent LLM call."""
+        diagnostics = getattr(self._thread_state, "diagnostics", None)
+        if diagnostics is None:
+            diagnostics = {}
+            self._thread_state.diagnostics = diagnostics
+        return cast("dict[str, Any]", diagnostics)
+
+    @last_call_diagnostics.setter
+    def last_call_diagnostics(self, value: dict[str, Any]) -> None:
+        self._thread_state.diagnostics = value
+
+    def _client_accepts_max_tokens(self) -> bool:
+        """True when the client takes ``max_tokens`` as an explicit per-call argument.
+
+        Only an explicitly declared parameter counts: a bare ``**kwargs`` says
+        nothing about whether the value would be honored.
+        """
+        try:
+            parameters = inspect.signature(self.client.get_json_response).parameters
+        except (TypeError, ValueError):
+            return False
+        return "max_tokens" in parameters
 
     def _get_json_response(
         self,
@@ -1281,8 +1314,27 @@ class LlmBackend:
             if structured_output_override is None
             else structured_output_override
         )
+        if max_tokens is None:
+            return self.client.get_json_response(
+                prompt=prompt,
+                schema_json=schema_json,
+                structured_output=structured_output,
+                response_top_level=response_top_level,
+                response_schema_name=response_schema_name,
+            )
+        if self._client_accepts_max_tokens():
+            # Per-call override: nothing shared is mutated, so concurrent dense
+            # workers can never observe (or inherit) another call's budget.
+            return self.client.get_json_response(  # type: ignore[call-arg]
+                prompt=prompt,
+                schema_json=schema_json,
+                structured_output=structured_output,
+                response_top_level=response_top_level,
+                response_schema_name=response_schema_name,
+                max_tokens=max_tokens,
+            )
         generation = getattr(self.client, "_generation", None)
-        if generation is None or max_tokens is None:
+        if generation is None:
             return self.client.get_json_response(
                 prompt=prompt,
                 schema_json=schema_json,
@@ -1290,18 +1342,24 @@ class LlmBackend:
                 response_top_level=response_top_level,
                 response_schema_name=response_schema_name,
             )
-        original = getattr(generation, "max_tokens", None)
-        try:
-            generation.max_tokens = max_tokens
-            return self.client.get_json_response(
-                prompt=prompt,
-                schema_json=schema_json,
-                structured_output=structured_output,
-                response_top_level=response_top_level,
-                response_schema_name=response_schema_name,
-            )
-        finally:
-            generation.max_tokens = original
+        # Legacy clients without a per-call parameter: swap the shared setting.
+        # The lock keeps two escalations from saving each other's escalated
+        # value as "original" (which would make the escalation permanent);
+        # calls running concurrently outside the lock may still see the
+        # temporary value, which is why per-call max_tokens is preferred.
+        with self._max_tokens_swap_lock:
+            original = getattr(generation, "max_tokens", None)
+            try:
+                generation.max_tokens = max_tokens
+                return self.client.get_json_response(
+                    prompt=prompt,
+                    schema_json=schema_json,
+                    structured_output=structured_output,
+                    response_top_level=response_top_level,
+                    response_schema_name=response_schema_name,
+                )
+            finally:
+                generation.max_tokens = original
 
     def _call_prompt(
         self,
