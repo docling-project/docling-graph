@@ -108,3 +108,38 @@ class TestEscapeAwareLocate:
 
     def test_absent_value_returns_empty(self):
         assert locate_identifier("R&D Corp", {0: "unrelated text"}) == []
+
+
+class TestWholeTermMatching:
+    def test_code_is_not_found_inside_a_longer_code(self):
+        assert locate_identifier("KX-100", {0: "row KX-1007 only"}) == []
+        assert locate_identifier("KX-100", {0: "rows KX-1007 and KX-100."}) == [(0, (17, 23))]
+
+    def test_name_is_not_found_inside_a_longer_word(self):
+        assert locate_identifier("Ann", {0: "see Annex B"}) == []
+
+    def test_whitespace_differences_do_not_hide_a_match(self):
+        text = "| Hillside   Lighting |\nnext"
+        hits = locate_identifier("Hillside Lighting", {0: text})
+        assert len(hits) == 1
+        start, end = hits[0][1]
+        assert text[start:end] == "Hillside   Lighting"
+
+    def test_punctuation_edged_value_is_matched_literally(self):
+        assert locate_identifier("(R-17)", {0: "risk (R-17) noted"}) == [(0, (5, 11))]
+
+
+class TestCommonValueNarrowing:
+    def test_common_value_is_kept_inside_the_chunks_that_saw_the_node(self):
+        texts = {i: f"Harbour Operations\nsection text {i}" for i in range(9)}
+        assert locate_identifier("Harbour Operations", texts) == []
+        hits = locate_identifier("Harbour Operations", texts, prefer_chunks={2, 3})
+        assert [chunk for chunk, _ in hits] == [2, 3]
+
+    def test_composite_identity_is_located_where_its_parts_meet(self):
+        from docling_graph.core.provenance.anchor_scan import locate_values
+
+        texts = {0: "Acme Ltd signed", 1: "dated 2024-05-01", 2: "Acme Ltd on 2024-05-01"}
+        assert {c for c, _ in locate_values(["Acme Ltd", "2024-05-01"], texts)} == {2}
+        apart = {0: "Acme Ltd signed", 1: "dated 2024-05-01"}
+        assert {c for c, _ in locate_values(["Acme Ltd", "2024-05-01"], apart)} == {0, 1}

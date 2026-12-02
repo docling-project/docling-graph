@@ -17,7 +17,8 @@ orchestrator imports that package at module load.
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterator
+from enum import Enum
+from typing import Any, Collection, Iterator, Literal, get_args, get_origin
 
 import networkx as nx
 from pydantic import BaseModel
@@ -45,25 +46,72 @@ _VIEW_MAX_SPANS = 4
 _MAX_DISTINCTIVE_LEN = 300
 
 
-def _distinctive_values(instance: BaseModel, id_fields: list[str]) -> list[str]:
+def _is_free_text_field(annotation: Any) -> bool:
+    """False for closed vocabularies (enums, literals): their values are labels, not locators."""
+    if annotation is None:
+        return True
+    if get_origin(annotation) is Literal:
+        return False
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        return False
+    return all(_is_free_text_field(arg) for arg in get_args(annotation))
+
+
+def _distinctive_values(
+    instance: BaseModel,
+    id_fields: list[str],
+    shared_values: Collection[tuple[type, str, str]] = (),
+) -> list[str]:
     """Non-identity, short string field values worth locating verbatim (V1).
 
     Longest first: a fuller phrase is the more distinctive locator and, when it
-    matches, pins the node to a single chunk. anchor_scan's guards (min length,
-    short-numeric skip, ``_MAX_VERBATIM_CHUNKS`` cap) reject non-distinctive
-    values, so this stays fail-empty.
+    matches, pins the node to a single chunk. A value is only a locator for
+    THIS node when no other instance of the same class carries it — a category
+    or a status shared by several nodes would pin each of them to wherever the
+    word first appears — and when its field is free text rather than an enum.
+    anchor_scan's guards (min length, short-numeric skip, the
+    ``_MAX_VERBATIM_CHUNKS`` cap) reject the remaining non-distinctive values,
+    so this stays fail-empty.
     """
     out: list[str] = []
-    for field_name in type(instance).model_fields:
-        if field_name in id_fields:
+    model = type(instance)
+    for field_name, field in model.model_fields.items():
+        if field_name in id_fields or not _is_free_text_field(field.annotation):
             continue
         value = getattr(instance, field_name, None)
-        if isinstance(value, str):
-            text = value.strip()
-            if 3 <= len(text) <= _MAX_DISTINCTIVE_LEN:
-                out.append(text)
+        if isinstance(value, Enum) or not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not 3 <= len(text) <= _MAX_DISTINCTIVE_LEN:
+            continue
+        if (model, field_name, text.casefold()) in shared_values:
+            continue
+        out.append(text)
     out.sort(key=len, reverse=True)
     return out
+
+
+def _shared_string_values(models: list[BaseModel]) -> set[tuple[type, str, str]]:
+    """(class, field, value) triples carried by more than one instance."""
+    counts: dict[tuple[type, str, str], int] = {}
+    seen: set[int] = set()
+    stack: list[Any] = list(models)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, list | tuple):
+            stack.extend(current)
+            continue
+        if not isinstance(current, BaseModel) or id(current) in seen:
+            continue
+        seen.add(id(current))
+        for field_name in type(current).model_fields:
+            value = getattr(current, field_name, None)
+            if isinstance(value, str) and not isinstance(value, Enum):
+                key = (type(current), field_name, value.strip().casefold())
+                counts[key] = counts.get(key, 0) + 1
+            elif isinstance(value, BaseModel | list | tuple):
+                stack.append(value)
+    return {key for key, count in counts.items() if count > 1}
 
 
 def _locate_distinctive(
@@ -71,10 +119,16 @@ def _locate_distinctive(
     id_fields: list[str],
     chunk_texts: dict[int, str],
     valid_chunk_ids: set[int],
+    shared_values: Collection[tuple[type, str, str]] = (),
+    prefer_chunks: Collection[int] | None = None,
 ) -> list[tuple[int, tuple[int, int]]]:
     """First distinctive non-identity field that appears verbatim, else empty."""
-    for candidate in _distinctive_values(instance, id_fields):
-        hits = [(c, s) for c, s in locate_values([candidate], chunk_texts) if c in valid_chunk_ids]
+    for candidate in _distinctive_values(instance, id_fields, shared_values):
+        hits = [
+            (c, s)
+            for c, s in locate_values([candidate], chunk_texts, prefer_chunks)
+            if c in valid_chunk_ids
+        ]
         if hits:
             return hits
     return []
@@ -223,6 +277,7 @@ def bind_provenance(
     document_id = ledger.document.document_id if ledger.document is not None else ""
 
     valid_chunk_ids = set(ledger.chunks)
+    shared_values = _shared_string_values([m for m in models if isinstance(m, BaseModel)])
 
     def _emit_located(
         node_data: dict[str, Any],
@@ -278,7 +333,7 @@ def bind_provenance(
         # common root id document-scoped.
         if entry is not None and "scope:document" in entry.notes:
             located = _locate_distinctive(
-                instance, list(spec.id_fields), chunk_texts, valid_chunk_ids
+                instance, list(spec.id_fields), chunk_texts, valid_chunk_ids, shared_values
             )
             if located:
                 _emit_located(node_data, entry, key, path, spec, ids, located)
@@ -291,14 +346,22 @@ def bind_provenance(
         # Precise location: the node's real identifier appears verbatim, or —
         # when identity values are synthesized/absent (direct mode) — a
         # distinctive non-identity field pins the node instead (V1).
+        # Chunks where the extraction saw this node: an identifier too common
+        # to locate on its own is still exact inside them.
+        seen_in = {a.chunk_id for a in entry.anchors} if entry is not None else None
         located = [
             (c, s)
-            for c, s in locate_values([str(v) for v in ids.values()], chunk_texts)
+            for c, s in locate_values([str(v) for v in ids.values()], chunk_texts, seen_in)
             if c in ledger.chunks
         ]
         if not located:
             located = _locate_distinctive(
-                instance, list(spec.id_fields), chunk_texts, valid_chunk_ids
+                instance,
+                list(spec.id_fields),
+                chunk_texts,
+                valid_chunk_ids,
+                shared_values,
+                seen_in,
             )
         if located:
             _emit_located(node_data, entry, key, path, spec, ids, located)

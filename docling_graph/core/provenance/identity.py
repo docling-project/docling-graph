@@ -244,6 +244,10 @@ def merge_compact_views(
         if a.get("synthetic") and b.get("synthetic"):
             merged["synthetic"] = True
         return merged
+    if bool(a.get("approximate")) != bool(b.get("approximate")):
+        # One side is an exact location, the other only "somewhere in these
+        # chunks": blending them would present the vague chunks as exact.
+        return dict(b if a.get("approximate") else a)
     merged = {
         "document_id": a.get("document_id") or b.get("document_id"),
         "match": max(
