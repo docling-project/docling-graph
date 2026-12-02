@@ -567,22 +567,6 @@ def list_providers() -> list[str]:
     return sorted(get_registry().providers.keys())
 
 
-def get_tokenizer_for_provider(provider_id: str) -> str:
-    """Get tokenizer name for a provider (for DocumentChunker)."""
-    provider = get_provider_config(provider_id)
-    if provider:
-        return provider.tokenizer
-    return "sentence-transformers/all-MiniLM-L6-v2"
-
-
-def get_merge_threshold_for_provider(provider_id: str) -> float:
-    """Get merge threshold for a provider (for DocumentChunker)."""
-    provider = get_provider_config(provider_id)
-    if provider:
-        return provider.merge_threshold
-    return 0.95
-
-
 def resolve_effective_model_config(
     provider_id: str,
     model_id: str,

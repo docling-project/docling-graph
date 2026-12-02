@@ -513,9 +513,9 @@ def _default_run_pipeline(config: dict[str, Any]) -> Any:
 def _resolve_template(template: type[BaseModel] | str) -> type[BaseModel]:
     if isinstance(template, str):
         # Lazy: pipeline.stages pulls the extraction stack.
-        from docling_graph.pipeline.stages import TemplateLoadingStage
+        from docling_graph.core.utils.template_loader import load_template_class
 
-        return TemplateLoadingStage._load_from_string(template)
+        return load_template_class(template)
     if isinstance(template, type) and issubclass(template, BaseModel):
         return template
     raise TypeError(
