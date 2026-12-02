@@ -287,6 +287,13 @@ def relationships_schema() -> dict[str, Any]:
                             "details live elsewhere (membership list, cross-reference)."
                         ),
                     },
+                    "description": {
+                        "type": "string",
+                        "description": (
+                            "One sentence: which targets belong to one source instance "
+                            "and where the document lists them."
+                        ),
+                    },
                     "evidence": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -301,6 +308,7 @@ def relationships_schema() -> dict[str, Any]:
                     "label",
                     "is_list",
                     "target_described_fully_here",
+                    "description",
                     "evidence",
                 ],
                 "additionalProperties": False,
