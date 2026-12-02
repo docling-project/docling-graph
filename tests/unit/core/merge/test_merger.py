@@ -851,3 +851,95 @@ def test_inputs_are_not_mutated_by_the_merge():
     before_nodes = {n: dict(d) for n, d in graph.nodes(data=True)}
     merge_graphs([graph, _graph_b()])
     assert {n: dict(d) for n, d in graph.nodes(data=True)} == before_nodes
+
+
+# ---------------------------------------------------------------------------
+# Split variants: a later occurrence joins the instance it agrees with
+# ---------------------------------------------------------------------------
+
+
+def _party_graph(root_id: str, address: str) -> nx.DiGraph:
+    g = nx.DiGraph()
+    g.add_node(root_id, id=root_id, **_node("Invoice", reference=root_id))
+    g.add_node("Party_acme", id="Party_acme", **_node("Party", name="Acme", address=address))
+    g.add_edge(root_id, "Party_acme", label="ISSUED_BY")
+    g.graph["id_fields_map"] = {"Invoice": ["reference"], "Party": ["name"]}
+    return g
+
+
+def _party_nodes(merged: nx.DiGraph) -> dict[str, dict[str, Any]]:
+    return {n: d for n, d in merged.nodes(data=True) if d["__class__"] == "Party"}
+
+
+def test_documents_agreeing_with_each_other_share_one_split_node():
+    """A says X; B, C and D all say Y. That is two instances, not four: comparing
+    only against the first owner used to split B, C and D off separately."""
+    merged, report = merge_graphs(
+        [
+            _party_graph("Inv_A", "1 Main Street"),
+            _party_graph("Inv_B", "9 Other Road"),
+            _party_graph("Inv_C", "9 Other Road"),
+            _party_graph("Inv_D", "9 Other Road"),
+        ],
+        policy=MergePolicy(rekey=False),
+    )
+
+    parties = _party_nodes(merged)
+    assert set(parties) == {"Party_acme", "Party_acme__src_1"}
+    assert parties["Party_acme"]["address"] == "1 Main Street"
+    assert parties["Party_acme__src_1"]["address"] == "9 Other Road"
+    # All three later invoices point at the shared split node.
+    for root in ("Inv_B", "Inv_C", "Inv_D"):
+        assert merged.has_edge(root, "Party_acme__src_1")
+    joined = [r for r in report.cross_document_splits if r.get("joined_existing_split")]
+    assert [r["source"] for r in joined] == ["graph-object-2", "graph-object-3"]
+
+
+def test_occurrence_agreeing_with_the_original_still_folds_after_a_split():
+    merged, _report = merge_graphs(
+        [
+            _party_graph("Inv_A", "1 Main Street"),
+            _party_graph("Inv_B", "9 Other Road"),
+            _party_graph("Inv_C", "1 Main Street"),
+        ],
+        policy=MergePolicy(rekey=False),
+    )
+
+    assert set(_party_nodes(merged)) == {"Party_acme", "Party_acme__src_1"}
+    assert merged.has_edge("Inv_C", "Party_acme")
+    assert not merged.has_edge("Inv_C", "Party_acme__src_1")
+
+
+def test_number_of_instances_does_not_depend_on_input_order():
+    import itertools
+
+    addresses = ["1 Main Street", "9 Other Road", "9 Other Road", "1 Main Street", "5 Third Ave"]
+    counts = set()
+    for order in itertools.permutations(range(len(addresses))):
+        graphs = [_party_graph(f"Inv_{i}", addresses[i]) for i in order]
+        merged, _report = merge_graphs(graphs, policy=MergePolicy(rekey=False))
+        counts.add(len(_party_nodes(merged)))
+    assert counts == {3}  # one node per distinct address, in every order
+
+
+def test_weakly_identified_instances_are_never_joined_across_documents():
+    """Line 1 differs in nearly every invoice, so LineItem identity is only
+    local: two invoices whose line 1 happens to match keep separate nodes."""
+    quantities = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2.0]  # the last repeats Inv_1's
+    graphs = [_invoice_graph(f"Inv_{i}", f"Item {q}", q) for i, q in enumerate(quantities)]
+
+    merged, report = merge_graphs(graphs, policy=MergePolicy(rekey=False))
+
+    lines = [n for n, d in merged.nodes(data=True) if d["__class__"] == "LineItem"]
+    assert len(lines) == len(quantities)
+    assert not any(r.get("joined_existing_split") for r in report.cross_document_splits)
+
+
+def test_split_scan_stays_linear_for_many_weak_variants():
+    import time
+
+    graphs = [_invoice_graph(f"Inv_{i}", f"Item {i}", float(i)) for i in range(1500)]
+    started = time.perf_counter()
+    merged, _report = merge_graphs(graphs, policy=MergePolicy(rekey=False))
+    assert time.perf_counter() - started < 8.0
+    assert sum(1 for _, d in merged.nodes(data=True) if d["__class__"] == "LineItem") == 1500
