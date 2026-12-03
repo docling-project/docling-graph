@@ -858,3 +858,75 @@ class TestAttachDirectProvenanceEdgeCases:
         strategy._attach_direct_provenance(mock_llm_backend, MagicMock())
 
         assert mock_llm_backend.last_provenance is original_ledger
+
+
+class TestAutoDirectEscalation:
+    """auto: a direct call that comes back empty or truncated is redone as dense."""
+
+    def _backend(self, *, direct_result, truncated=False) -> MagicMock:
+        backend = MagicMock()
+        backend.__class__.__name__ = "MockLlmBackend"
+        backend.extract_from_markdown.return_value = direct_result
+        backend.last_call_diagnostics = {"truncated": truncated}
+        backend._estimated_output_token_budget = lambda: 8192
+        backend.client.context_limit = 131_072
+        return backend
+
+    def _strategy(self, backend, patch_deps) -> ManyToOneStrategy:
+        _, _, mock_is_llm, _ = patch_deps
+        mock_is_llm.return_value = True
+        strategy = ManyToOneStrategy(backend=backend, extraction_contract="auto")
+        strategy.doc_processor.chunker = MagicMock()
+        strategy.doc_processor.llm_input_format = "markdown"
+        return strategy
+
+    @pytest.mark.parametrize(
+        ("direct_result", "truncated"),
+        [(None, False), (MockTemplate(name="partial", value=1), True)],
+    )
+    def test_document_is_redone_with_dense(self, direct_result, truncated, patch_deps):
+        backend = self._backend(direct_result=direct_result, truncated=truncated)
+        strategy = self._strategy(backend, patch_deps)
+        with patch(
+            "docling_graph.core.extractors.strategies.many_to_one.extract_dense_from_document",
+            return_value=(MockTemplate(name="dense", value=2), 0.1),
+        ) as mock_dense:
+            document = MagicMock()
+            models, doc = strategy._extract_direct_mode(backend, document, MockTemplate)
+
+        backend.extract_from_markdown.assert_called_once()
+        mock_dense.assert_called_once()
+        assert [m.name for m in models] == ["dense"]
+        assert doc is document
+
+    def test_truncated_direct_result_is_kept_when_dense_also_fails(self, patch_deps):
+        backend = self._backend(direct_result=MockTemplate(name="partial", value=1), truncated=True)
+        strategy = self._strategy(backend, patch_deps)
+        with patch(
+            "docling_graph.core.extractors.strategies.many_to_one.extract_dense_from_document",
+            return_value=(None, 0.1),
+        ):
+            models, _doc = strategy._extract_direct_mode(backend, MagicMock(), MockTemplate)
+        assert [m.name for m in models] == ["partial"]
+
+    def test_complete_direct_result_is_not_redone(self, patch_deps):
+        backend = self._backend(direct_result=MockTemplate(name="direct", value=1))
+        strategy = self._strategy(backend, patch_deps)
+        with patch(
+            "docling_graph.core.extractors.strategies.many_to_one.extract_dense_from_document"
+        ) as mock_dense:
+            models, _doc = strategy._extract_direct_mode(backend, MagicMock(), MockTemplate)
+        mock_dense.assert_not_called()
+        assert [m.name for m in models] == ["direct"]
+
+    def test_text_input_is_redone_with_dense(self, patch_deps):
+        backend = self._backend(direct_result=None)
+        strategy = self._strategy(backend, patch_deps)
+        with patch(
+            "docling_graph.core.extractors.strategies.many_to_one.extract_dense_from_text",
+            return_value=(MockTemplate(name="dense-text", value=3), 0.1),
+        ) as mock_dense:
+            models, doc = strategy._extract_direct_mode_from_text(backend, "short", MockTemplate)
+        mock_dense.assert_called_once()
+        assert doc is None
+        assert [m.name for m in models] == ["dense-text"]
