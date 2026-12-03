@@ -21,8 +21,8 @@ Get started with docling-graph in **5 minutes** by extracting structured data fr
 ## Step 1: Installation
 
 ```bash
-# Includes local conversion of PDFs, images and Office documents.
-# For already-converted inputs (Markdown, DoclingDocument JSON, DocLang),
+# Includes local conversion of PDFs and images.
+# For HTML, Office files or already-converted inputs (Markdown, DoclingDocument JSON, DocLang),
 # the lighter `pip install docling-graph` is enough.
 pip install "docling-graph[docling]"
 

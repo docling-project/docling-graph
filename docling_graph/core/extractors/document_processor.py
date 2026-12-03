@@ -33,7 +33,8 @@ from .document_chunker import DocumentChunker
 logger = get_component_logger("DocumentProcessor", __name__)
 
 # Formats whose local conversion runs layout/OCR/table models. Everything else
-# docling reads (Markdown, HTML, DocLang, ...) is parsed without models.
+# docling reads (Markdown, HTML, Office, DocLang, ...) is parsed without models;
+# the base install carries the parsers for Markdown, HTML and Office files.
 _MODEL_BACKED_SUFFIXES = frozenset(
     {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"}
 )
@@ -52,14 +53,42 @@ def local_model_conversion_available() -> bool:
     )
 
 
+# Modules that only the model stack provides: an ImportError naming one of them
+# means the document needs models, whatever its suffix said.
+_MODEL_STACK_MODULES = frozenset({"torch", "torchvision", "docling_ibm_models", "transformers"})
+
+
 def _missing_local_conversion_error(source: str, cause: Exception | None = None) -> Exception:
-    return ConfigurationError(
-        "Converting this document needs local docling models, which are not installed. "
-        "Install them, convert remotely with docling-serve (docling_serve_url), or pass an "
-        "already-converted document (DoclingDocument JSON, DocLang or Markdown).",
-        details={"source": source, "install_command": _LOCAL_CONVERSION_INSTALL},
-        cause=cause,
-    )
+    """Actionable error for a document this install cannot convert locally.
+
+    PDFs and images need the layout/OCR/table models. Any other format that
+    fails to import needs only a parser library (email, LaTeX, OpenDocument,
+    ...), so the message says so instead of sending the user after gigabytes
+    of models.
+    """
+    missing = getattr(cause, "name", None) if isinstance(cause, ImportError) else None
+    root = missing.split(".", 1)[0] if missing else None
+    if cause is None or root in _MODEL_STACK_MODULES:
+        message = (
+            "Converting PDFs and images locally needs docling's layout, OCR and table "
+            "models, which are not installed. Install them with "
+            f"`{_LOCAL_CONVERSION_INSTALL}`, convert remotely with docling-serve "
+            "(docling_serve_url), or pass an already-converted document (DoclingDocument "
+            "JSON, DocLang or Markdown)."
+        )
+    else:
+        module = f" (`{missing}`)" if missing else ""
+        message = (
+            f"Reading this document format needs a parser library{module} that is not "
+            "installed. No models are involved: install the full converter with "
+            f"`{_LOCAL_CONVERSION_INSTALL}`, which includes every format parser, or convert "
+            "remotely with docling-serve (docling_serve_url). Markdown, HTML and Office "
+            "files are read by the base install."
+        )
+    details: dict[str, Any] = {"source": source, "install_command": _LOCAL_CONVERSION_INSTALL}
+    if missing:
+        details["missing_module"] = missing
+    return ConfigurationError(message, details=details, cause=cause)
 
 
 def _chunk_doc_item_refs(chunk_obj: Any) -> list[str]:
@@ -356,8 +385,8 @@ class DocumentProcessor:
                 assert converter is not None  # exactly one conversion path is configured
                 result = converter.convert(source)
             except ImportError as e:
-                # A model-backed format reached through an unexpected suffix (or
-                # an optional format backend that is not installed).
+                # A model-backed format reached through an unexpected suffix, or
+                # a format whose parser library is not installed.
                 raise _missing_local_conversion_error(source, cause=e) from e
             except Exception as e:
                 raise ExtractionError(

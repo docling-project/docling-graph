@@ -6,8 +6,8 @@ Docling Graph is available on **PyPI**. Install with pip for the recommended exp
 
 ### What You'll Install
 
-1. **Core Package**: Docling Graph with LLM-based extraction, graph building and export. It reads already-converted inputs (DoclingDocument JSON, DocLang, Markdown, plain text) and does not pull PyTorch
-2. **Optional Features**: local document conversion for PDFs, images and Office files (via the `docling` extra), LLM providers (local and/or remote) via LiteLLM (included by default), VLM backend (via the `vlm` extra), Bedrock (via the `bedrock` extra)
+1. **Core Package**: Docling Graph with LLM-based extraction, graph building and export. It reads already-converted inputs (DoclingDocument JSON, DocLang, Markdown, plain text), HTML and Office files (Word, PowerPoint, Excel), and does not pull PyTorch
+2. **Optional Features**: local conversion of PDFs and images (via the `docling` extra), LLM providers (local and/or remote) via LiteLLM (included by default), VLM backend (via the `vlm` extra), Bedrock (via the `bedrock` extra)
 3. **GPU Support** (optional): PyTorch with CUDA for local inference (installed with the `vlm` extra, or separately for local LLM serving)
 4. **API Keys** (optional): For remote LLM providers
 
@@ -21,11 +21,11 @@ pip install "docling-graph[docling]"
 
 This installs:
 
-- ✅ Docling with its layout, OCR and table models (local conversion of PDFs, images and Office documents)
+- ✅ Docling with its layout, OCR and table models (local conversion of PDFs and images)
 - ✅ Core graph functionality
 - ✅ LiteLLM (for LLM providers; no extra install needed)
 
-If your inputs are already converted (DoclingDocument JSON, DocLang, Markdown, plain text), or conversion runs on a remote Docling service, the base package is enough and is much lighter (about 0.6 GB, no PyTorch):
+If your inputs are already converted (DoclingDocument JSON, DocLang, Markdown, plain text), are HTML pages or Office files, or conversion runs on a remote Docling service, the base package is enough and is much lighter (about 0.6 GB, no PyTorch):
 
 ```bash
 pip install docling-graph

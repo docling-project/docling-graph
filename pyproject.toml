@@ -34,15 +34,18 @@ dependencies = [
     # docling-slim is the same `docling` package without the local model stack
     # (torch, layout/OCR/table models): enough to read already-converted
     # documents (DoclingDocument JSON, DocLang), parse model-free formats
-    # (Markdown) and convert remotely through docling-serve. PDF/image
-    # conversion on this machine needs the `docling` extra below.
+    # and convert remotely through docling-serve. PDF/image conversion on this
+    # machine needs the `docling` extra below.
     #   convert-core    -> docling.document_converter
     #   format-markdown -> Markdown / plain-text inputs
+    #   format-html     -> HTML pages (beautifulsoup4, lxml)
+    #   format-office   -> Word, PowerPoint, Excel (python-docx, python-pptx,
+    #                      openpyxl); with format-html about 6 MB in total
     #   service-client  -> docling.service_client (docling-serve SDK)
     # Floor 2.105.0: DocLang surface needs >=2.100, the service-client SDK's
     # aligned convert(source=) API needs >=2.104, and 2.105.0 carries the
     # multipart nested-options encoding fix (#3672).
-    "docling-slim[convert-core, format-markdown, service-client]>=2.105.0,<3.0.0",
+    "docling-slim[convert-core, format-markdown, format-html, format-office, service-client]>=2.105.0,<3.0.0",
     "docling-core[chunking, chunking-openai]>=2.86.0,<3.0.0",
     "pydantic>=2.0.0,<3.0.0",
     "networkx>=3.0.0,<4.0.0",

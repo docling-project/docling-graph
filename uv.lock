@@ -1392,7 +1392,7 @@ default-groups = ["dev", "notebook", "test"]
 dependencies = [
     { name = "aiofiles" },
     { name = "docling-core", extra = ["chunking", "chunking-openai"] },
-    { name = "docling-slim", extra = ["convert-core", "format-markdown", "service-client"] },
+    { name = "docling-slim", extra = ["convert-core", "format-html", "format-markdown", "format-office", "service-client"] },
     { name = "litellm" },
     { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -1482,7 +1482,7 @@ requires-dist = [
     { name = "docling", marker = "extra == 'docling'", specifier = ">=2.105.0,<3.0.0" },
     { name = "docling", extras = ["vlm"], marker = "extra == 'vlm'", specifier = ">=2.105.0,<3.0.0" },
     { name = "docling-core", extras = ["chunking", "chunking-openai"], specifier = ">=2.86.0,<3.0.0" },
-    { name = "docling-slim", extras = ["convert-core", "format-markdown", "service-client"], specifier = ">=2.105.0,<3.0.0" },
+    { name = "docling-slim", extras = ["convert-core", "format-markdown", "format-html", "format-office", "service-client"], specifier = ">=2.105.0,<3.0.0" },
     { name = "linkml-runtime", marker = "extra == 'templategen'", specifier = ">=1.7,<2.0" },
     { name = "litellm", specifier = ">=1.0.0,<2.0.0" },
     { name = "networkx", specifier = ">=3.0.0,<4.0.0" },
@@ -1647,8 +1647,16 @@ convert-core = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
+format-html = [
+    { name = "beautifulsoup4" },
+]
 format-markdown = [
     { name = "marko" },
+]
+format-office = [
+    { name = "openpyxl" },
+    { name = "python-docx" },
+    { name = "python-pptx" },
 ]
 models-vlm-inline = [
     { name = "accelerate" },

@@ -227,10 +227,10 @@ nvidia-smi
 
 ```
 Base install (pip install docling-graph):
-  already-converted inputs, no PyTorch       ~0.6 GB
+  converted inputs, HTML, Office; no PyTorch ~0.6 GB
 
 With local conversion (docling-graph[docling]):
-  Docling, PyTorch, layout/OCR/table models  ~5-6 GB
+  PDFs and images: PyTorch, layout/OCR/table ~5-6 GB
 ```
 
 ### With Models
