@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -5578,7 +5578,7 @@
 <h3 id="extraction-contract">Extraction contract<a class="headerlink" href="#extraction-contract" title="Permanent link">&para;</a></h3>
 <p><code>--extraction-contract</code> accepts <code>auto</code> (default), <code>direct</code>, or <code>dense</code>:</p>
 <ul>
-<li><code>auto</code> (default) — resolves to <code>direct</code> or <code>dense</code> per document once its converted size is known: <code>direct</code> only when a single call fits both the model's context window and its output-token budget. The decision is logged as <code>[AutoContract] Resolved contract=... (...)</code> with the token estimates that drove it.</li>
+<li><code>auto</code> (default) — resolves to <code>direct</code> or <code>dense</code> per document once its converted size is known: <code>direct</code> only when a single call fits both the model's context window and its output-token budget (or the template has no lists, so the answer is bounded). An auto-selected direct call that comes back empty or truncated is redone as dense. The decision is logged as <code>[AutoContract] Resolved contract=... (...)</code> with the token estimates that drove it.</li>
 <li><code>direct</code> — always a single full-document call, fastest for documents that fit the model.</li>
 <li><code>dense</code> — always two-phase skeleton-then-flesh over chunks; scales to documents far beyond the model's context window.</li>
 </ul>

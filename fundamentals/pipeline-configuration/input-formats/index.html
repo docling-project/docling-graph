@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -4653,6 +4653,7 @@ flowchart TD
 - <strong>URLs</strong>: Downloaded to a temp file; path is passed to Docling.</p>
 <h2 id="supported-input-formats">Supported Input Formats<a class="headerlink" href="#supported-input-formats" title="Permanent link">&para;</a></h2>
 <p>Docling Graph does not whitelist extensions. Any file or URL is sent to Docling; <a href="https://docling-project.github.io/docling/usage/supported_formats/">Docling supported formats</a> include PDF, Office (DOCX, XLSX, PPTX), images, HTML, Markdown, LaTeX, AsciiDoc, CSV. Unsupported formats produce a Docling conversion error (e.g. <code>ExtractionError: Conversion failed in Docling: ...</code>).</p>
+<p>The base install (<code>pip install docling-graph</code>) reads Markdown, plain text, DoclingDocument JSON, DocLang, HTML and Office files (DOCX, PPTX, XLSX). PDFs and images need Docling's models, installed with <code>pip install "docling-graph[docling]"</code>, or a remote docling-serve instance. Other formats (email, LaTeX, OpenDocument, ...) need a parser the base install does not carry; the error names the missing module, and the <code>docling</code> extra includes them all.</p>
 <hr />
 <h3 id="document-inputs-files-raw-text">Document inputs (files, raw text)<a class="headerlink" href="#document-inputs-files-raw-text" title="Permanent link">&para;</a></h3>
 <p>Any Docling-supported file, or raw text (API only). Text and .txt are normalized to markdown, then sent to Docling.</p>

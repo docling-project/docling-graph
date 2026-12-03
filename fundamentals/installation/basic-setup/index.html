@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -4756,9 +4756,37 @@
 <h2 id="installation-methods">Installation Methods<a class="headerlink" href="#installation-methods" title="Permanent link">&para;</a></h2>
 <h3 id="method-1-from-pypi-recommended">Method 1: From PyPI (Recommended)<a class="headerlink" href="#method-1-from-pypi-recommended" title="Permanent link">&para;</a></h3>
 <p>Install the latest release from PyPI:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>pip<span class="w"> </span>install<span class="w"> </span>docling-graph
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"docling-graph[docling]"</span>
 </code></pre></div>
-<p>This installs the core package with LiteLLM (for remote and local LLM backends). No extra steps are required for LLM-based extraction. The VLM backend (local NuExtract models, requires PyTorch) needs the <code>vlm</code> extra: <code>pip install "docling-graph[vlm]"</code>.</p>
+<p>This installs the package with LiteLLM (for remote and local LLM backends) and the full Docling stack, so PDFs and images are converted on your machine.</p>
+<h4 id="choosing-what-to-install">Choosing what to install<a class="headerlink" href="#choosing-what-to-install" title="Permanent link">&para;</a></h4>
+<table>
+<thead>
+<tr>
+<th>Install</th>
+<th>Use it when</th>
+<th>Converts locally</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pip install docling-graph</code></td>
+<td>Inputs are already converted (DoclingDocument JSON, DocLang, Markdown, plain text), are HTML or Office files, or conversion runs on a remote docling-serve (<code>docling_serve_url</code>)</td>
+<td>Markdown, plain text, HTML, Word, PowerPoint, Excel</td>
+</tr>
+<tr>
+<td><code>pip install "docling-graph[docling]"</code></td>
+<td>You pass PDFs or images and convert them locally</td>
+<td>Everything Docling supports</td>
+</tr>
+<tr>
+<td><code>pip install "docling-graph[vlm]"</code></td>
+<td>You use the VLM backend (local NuExtract models)</td>
+<td>Everything, plus VLM extraction</td>
+</tr>
+</tbody>
+</table>
+<p>The base install depends on <code>docling-slim</code> and does not pull PyTorch or the Docling layout, OCR and table models (about 0.6 GB instead of several GB). It does include the small parsers Docling uses for HTML and Office files (BeautifulSoup, python-docx, python-pptx, openpyxl; about 6 MB), which need no models. Passing a PDF or image to a base install stops with a message naming the extra to add; nothing is downloaded behind your back.</p>
 <p><strong>Verify installation:</strong></p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>docling-graph<span class="w"> </span>--version
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>docling-graph<span class="w"> </span>--help
@@ -4799,8 +4827,8 @@
 <h2 id="installation-scenarios">Installation Scenarios<a class="headerlink" href="#installation-scenarios" title="Permanent link">&para;</a></h2>
 <h3 id="scenario-1-quick-start-remote-llm">Scenario 1: Quick Start (Remote LLM)<a class="headerlink" href="#scenario-1-quick-start-remote-llm" title="Permanent link">&para;</a></h3>
 <p>For users who want to get started quickly without GPU:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># Install from PyPI</span>
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>pip<span class="w"> </span>install<span class="w"> </span>docling-graph
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># Install from PyPI (with local document conversion)</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"docling-graph[docling]"</span>
 <a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>
 <a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="c1"># Set API key</span>
 <a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="nb">export</span><span class="w"> </span><span class="nv">OPENAI_API_KEY</span><span class="o">=</span><span class="s2">"your-key-here"</span>
@@ -4985,8 +5013,8 @@ If you installed with pip, use <code>python</code> and <code>docling-graph</code
 - Subsequent updates: ~30-60 seconds
 - Dependency caching: 90-95% faster validation</p>
 <h3 id="disk-usage">Disk Usage<a class="headerlink" href="#disk-usage" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>Minimal install:     ~2.5 GB
-<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>Full install:        ~5 GB
+<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>Base install:        ~0.6 GB (no PyTorch; converted inputs, HTML, Office)
+<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>With [docling]:      ~5-6 GB (local conversion of PDFs and images)
 <a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>With models:         ~20 GB (varies by model)
 </code></pre></div>
 <h3 id="memory-usage">Memory Usage<a class="headerlink" href="#memory-usage" title="Permanent link">&para;</a></h3>

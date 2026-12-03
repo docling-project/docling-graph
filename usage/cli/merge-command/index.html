@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -2403,6 +2403,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Options">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#large-merges" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Large merges
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -4078,6 +4095,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Options">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#large-merges" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Large merges
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -4272,8 +4306,28 @@
 <td>off</td>
 <td>Open the interactive graph visualization after merging</td>
 </tr>
+<tr>
+<td><code>--inputs-file</code></td>
+<td>—</td>
+<td>Text file listing one input per line (blank lines and <code>#</code> comments ignored; relative entries are relative to the file), appended after any positional inputs. Use it for merges too large for a command line</td>
+</tr>
+<tr>
+<td><code>--html / --no-html</code></td>
+<td>auto</td>
+<td>Write the interactive <code>graph.html</code>. By default it is written unless the merged graph exceeds 20,000 nodes, where a browser view is no longer usable</td>
+</tr>
 </tbody>
 </table>
+<h3 id="large-merges">Large merges<a class="headerlink" href="#large-merges" title="Permanent link">&para;</a></h3>
+<p>Merging thousands of graphs works with the same command; a few things change at that scale:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>ls<span class="w"> </span>-d<span class="w"> </span>outputs/run_*/<span class="w"> </span>&gt;<span class="w"> </span>runs.txt
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>docling-graph<span class="w"> </span>merge<span class="w"> </span>--inputs-file<span class="w"> </span>runs.txt<span class="w"> </span>--export-format<span class="w"> </span>cypher<span class="w"> </span>-o<span class="w"> </span>merged/
+</code></pre></div>
+<ul>
+<li><strong>Time and memory.</strong> All inputs are loaded in memory. On a synthetic benchmark of 10,000 graphs of about 50 nodes each (roughly 500,000 input nodes) the merge takes well under a minute and peaks around 2.7 GB.</li>
+<li><strong>Cypher export is batched.</strong> A merge writes <code>graph.cypher</code> as <code>UNWIND</code> batches of 1,000 rows per label and per relationship type instead of one statement per node, which is what makes loading a large graph into Neo4j practical. The script stays idempotent.</li>
+<li><strong>Shared entities converge.</strong> When a later document disagrees with the first occurrence of an entity (say, a different address for the same supplier), it is split off as before — but further documents that agree with that split now join it instead of each becoming a separate node. Classes whose identity is only locally unique (line numbers, positions) are detected from the corpus and are never joined across documents.</li>
+</ul>
 <hr />
 <h2 id="what-gets-merged-and-how">What Gets Merged, and How<a class="headerlink" href="#what-gets-merged-and-how" title="Permanent link">&para;</a></h2>
 <table>
@@ -4320,9 +4374,9 @@
 </table>
 <h3 id="conflict-variants-conflicts-variants">Conflict variants (<code>--conflicts variants</code>)<a class="headerlink" href="#conflict-variants-conflicts-variants" title="Permanent link">&para;</a></h3>
 <p>When two sources describe the <em>same</em> node but disagree on a value (a JPG and a PDF re-extraction of one invoice reading a total differently), <code>keep-first</code> keeps the winner and the losing value survives only in the report. With <code>--conflicts variants</code> the losing values stay <strong>in the graph</strong>: the canonical node is exactly what <code>keep-first</code> produces (consensus fields plus the precedence winner), and each conflicting source contributes one sub-node holding only its suppressed values:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>LineItem_1f9e8d… {quantity: 28.0, …}                     ← canonical (winner)
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>   └─ HAS_CONFLICT_VARIANT {fields: [quantity]} →
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>      LineItem_1f9e8d…__var_doc-bbbb {quantity: 26.0}    ← LineItemVariant, type: variant
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>LineItem_1f9e8d… {quantity: 28.0, …}                     ← canonical (winner)
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>   └─ HAS_CONFLICT_VARIANT {fields: [quantity]} →
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>      LineItem_1f9e8d…__var_doc-bbbb {quantity: 26.0}    ← LineItemVariant, type: variant
 </code></pre></div>
 <p>Variant nodes carry <code>variant_of</code>, <code>variant_document_id</code>, and the source's own <code>__provenance__</code>, so "which document said 26.0?" is a graph query instead of a report lookup. They are <code>type: variant</code> with label <code>&lt;Class&gt;Variant</code> — easy to filter out downstream — and their ids are derived from (base id, document id), so re-merging a constituent input converges onto the existing variant and re-keying moves them in lockstep with their base. Splits are unaffected: nodes from unrelated documents stay whole, they never become canonical-plus-variant.</p>
 <h3 id="confirming-alias-candidates-human-in-the-loop-still-no-llm">Confirming alias candidates (human-in-the-loop, still no LLM)<a class="headerlink" href="#confirming-alias-candidates-human-in-the-loop-still-no-llm" title="Permanent link">&para;</a></h3>
@@ -4334,24 +4388,24 @@
 <p>Confirmed pairs replay through the exact same guarded reconciliation pass the extraction pipeline uses — unproposed pairs are ignored, and the sibling-veto still applies. Confirmations the guards veto are surfaced under <code>ignored_alias_decisions</code> in <code>merge_report.json</code> with the veto reason, so nothing disappears silently.</p>
 <hr />
 <h2 id="output">Output<a class="headerlink" href="#output" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>merged_&lt;timestamp&gt;/
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>└── docling_graph/
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    ├── graph.json           # the merged graph (self-describing v2 format)
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    ├── merge_report.json    # sources, folds, conflicts, alias candidates
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    ├── report.md            # human-readable summary
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>    ├── graph.html           # interactive visualization
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>    └── provenance/          # each source ledger verbatim + manifest.json
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>merged_&lt;timestamp&gt;/
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>└── docling_graph/
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    ├── graph.json           # the merged graph (self-describing v2 format)
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    ├── merge_report.json    # sources, folds, conflicts, alias candidates
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>    ├── report.md            # human-readable summary
+<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>    ├── graph.html           # interactive visualization
+<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>    └── provenance/          # each source ledger verbatim + manifest.json
 </code></pre></div>
 <p>The layout mirrors a <code>convert</code> run, so <code>docling-graph inspect merged/</code> works unchanged, and merged outputs can themselves be re-merged.</p>
 <hr />
 <h2 id="python-api">Python API<a class="headerlink" href="#python-api" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">docling_graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">merge_graphs</span><span class="p">,</span> <span class="n">MergePolicy</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="n">merged_graph</span><span class="p">,</span> <span class="n">report</span> <span class="o">=</span> <span class="n">merge_graphs</span><span class="p">(</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="s2">"outputs/run_A/"</span><span class="p">,</span> <span class="s2">"outputs/run_B/docling_graph/graph.json"</span><span class="p">],</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>    <span class="n">template</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>  <span class="c1"># optional: class or dotted path</span>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>    <span class="n">policy</span><span class="o">=</span><span class="n">MergePolicy</span><span class="p">(</span><span class="n">precedence</span><span class="o">=</span><span class="s2">"input-order"</span><span class="p">,</span> <span class="n">conflicts</span><span class="o">=</span><span class="s2">"keep-first"</span><span class="p">),</span>
-<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">docling_graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">merge_graphs</span><span class="p">,</span> <span class="n">MergePolicy</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">merged_graph</span><span class="p">,</span> <span class="n">report</span> <span class="o">=</span> <span class="n">merge_graphs</span><span class="p">(</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>    <span class="n">inputs</span><span class="o">=</span><span class="p">[</span><span class="s2">"outputs/run_A/"</span><span class="p">,</span> <span class="s2">"outputs/run_B/docling_graph/graph.json"</span><span class="p">],</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>    <span class="n">template</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>  <span class="c1"># optional: class or dotted path</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>    <span class="n">policy</span><span class="o">=</span><span class="n">MergePolicy</span><span class="p">(</span><span class="n">precedence</span><span class="o">=</span><span class="s2">"input-order"</span><span class="p">,</span> <span class="n">conflicts</span><span class="o">=</span><span class="s2">"keep-first"</span><span class="p">),</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="p">)</span>
 </code></pre></div>
 <p><code>merge_graphs</code> also accepts in-memory <code>networkx.DiGraph</code> objects, so it composes with <code>run_pipeline</code> results.</p>
 

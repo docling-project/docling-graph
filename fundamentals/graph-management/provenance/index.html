@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -4393,7 +4393,8 @@
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span><span class="nt">"scope"</span><span class="p">:</span><span class="w"> </span><span class="s2">"document"</span>
 <a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="p">}</span>
 </code></pre></div>
-<p>This is a fallback, not a fixed fate: before settling for document scope, the binder also tries the node's other short, distinctive <code>str</code> fields (not just its identity). A root whose id is generic (<code>document_number</code>) but whose <code>assureur</code>/<code>title</code> field is a distinctive phrase found verbatim in the text is pinned to that exact chunk instead — same locator, same guards (below), applied to a wider set of fields. Document scope only survives when nothing on the node is distinctive enough to locate.</p>
+<p>This is a fallback, not a fixed fate: before settling for document scope, the binder also tries the node's other short, distinctive <code>str</code> fields (not just its identity). A root whose id is generic (<code>document_number</code>) but whose <code>assureur</code>/<code>title</code> field is a distinctive phrase found verbatim in the text is pinned to that exact chunk instead — same locator, same guards (below), applied to a wider set of fields. Document scope only survives when nothing on the node is distinctive enough to locate. A field qualifies only when its value belongs to this node alone — enum/literal fields, and values shared with another instance of the same class, are skipped, since they would pin the node to wherever the word happens to appear.</p>
+<p>The locator matches whole terms only (<code>KX-100</code> is not found inside <code>KX-1007</code>), tolerates whitespace differences such as table-cell padding or line breaks, and locates a composite identity where its parts appear together. An identifier printed in too many chunks to be distinctive on its own (a section title repeated in every chunk's heading trail) is narrowed to the chunks where the extraction observed the node, rather than dropped.</p>
 <h3 id="4-unresolved-dense-only">4. Unresolved (dense only)<a class="headerlink" href="#4-unresolved-dense-only" title="Permanent link">&para;</a></h3>
 <p>No verbatim match and no skeleton observation exists for this node. This is the deliberate failure mode — <strong>an absent or wrong location is worse than a vague one, so the pipeline never guesses</strong>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">{</span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"unresolved"</span><span class="p">}</span>
@@ -4584,7 +4585,7 @@
 <ul>
 <li><strong>Skeleton dedup / reconciliation</strong> (dense): when two skeleton entries collapse into one, their anchors union and the absorbed identity is recorded in <code>merged_from</code> — never silently dropped.</li>
 <li><strong>Orphan rescue ladder</strong> (dense): a synthetic placeholder/bucket parent inherits its rescued children's anchors as <code>derived</code> evidence.</li>
-<li><strong><a href="../graph-conversion/#automatic-cleanup">Graph cleanup</a></strong>: when <code>GraphCleaner</code> merges two content-identical nodes, their <code>__provenance__</code> views are unioned rather than one being discarded — and <code>__provenance__</code> is excluded from the content hash that drives dedup, so two entities with identical data but different anchors still merge correctly.</li>
+<li><strong><a href="../graph-conversion/#automatic-cleanup">Graph cleanup</a></strong>: when <code>GraphCleaner</code> merges two content-identical nodes, their <code>__provenance__</code> views are unioned rather than one being discarded (an exact location is kept as is when the other view is only approximate, so vague chunks are never presented as exact) — and <code>__provenance__</code> is excluded from the content hash that drives dedup, so two entities with identical data but different anchors still merge correctly.</li>
 </ul>
 <p>Provenance never contributes to node identity (<code>graph_id_fields</code>) or content hashing — attaching or unioning a <code>__provenance__</code> view can never fork or merge a node that wouldn't otherwise fork or merge.</p>
 <hr />

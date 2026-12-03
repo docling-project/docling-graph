@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -5248,7 +5248,7 @@ flowchart LR
 <ul>
 <li><strong>direct</strong> (default): Single-pass extraction then programmatic merge.</li>
 <li><strong>dense</strong>: Two-phase skeleton-then-flesh (Phase 1: identify all entities; Phase 2: fill each with full schema data). Requires chunking. See <a href="dense-extraction/">Dense Extraction</a>.</li>
-<li><strong>auto</strong>: Decides between the two per document, after conversion, once the actual document size is known. Direct is picked only when a single full-document call fits both the model's context window and its output-token budget (so a 100-page PDF never gets sent into a doomed single call); dense is picked otherwise. The decision and the numbers behind it are logged as <code>[AutoContract] Resolved contract=... (...)</code>.</li>
+<li><strong>auto</strong>: Decides between the two per document, after conversion, once the actual document size is known. Direct is picked only when a single full-document call fits both the model's context window and its output-token budget (so a 100-page PDF never gets sent into a doomed single call); dense is picked otherwise. A template without any list field always goes direct when the input fits, since its answer cannot grow with the document. If an auto-selected direct call comes back empty or truncated, the document is re-extracted with dense. The decision and the numbers behind it are logged as <code>[AutoContract] Resolved contract=... (...)</code>.</li>
 </ul>
 <p><code>auto</code> is the recommended setting when you process documents of varying sizes with local models, whose context windows and output budgets are often much smaller than the documents you feed them.</p>
 <hr />

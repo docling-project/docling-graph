@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.1">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -5352,6 +5352,11 @@ flowchart LR
 <li><strong>Entities</strong> (have <code>graph_id_fields</code> in <code>model_config</code>): the fingerprint is computed from those fields only, so two instances with the same identity field values always get the same ID regardless of other differing fields.</li>
 <li><strong>Components</strong> (<code>is_entity=False</code>, no <code>graph_id_fields</code>): the fingerprint is computed from <em>all</em> non-empty scalar fields, so identical components are deduplicated by content.</li>
 </ul>
+<p>Identity values are canonicalized before hashing (case, accents, spacing and punctuation are ignored), so <code>Acme Corp.</code> and <code>ACME CORP</code> are the same node. Separators between groups of digits are kept, so <code>1.10</code> and <code>11.0</code>, or <code>A-1 10</code> and <code>A-11 0</code>, stay distinct nodes.</p>
+<div class="admonition note">
+<p class="admonition-title">Node IDs across versions</p>
+<p>The canonicalization rules occasionally change between releases, which changes the node ID of affected entities (most recently: identifiers containing several digit groups, such as <code>INV-2024-001</code>). IDs are stable within a version. When combining graphs produced by different versions, <code>docling-graph merge --rekey</code> recomputes every ID from the identity attributes first; it is applied automatically when the template or ledger is available (see the <a href="../../../usage/cli/merge-command/">merge command</a>).</p>
+</div>
 <p>This logic is internal to <code>NodeIDRegistry</code> — to change how a model's identity is derived, set <code>graph_id_fields</code> on that model's <code>model_config</code> rather than subclassing the registry (see <a href="../../../introduction/key-concepts/#node-id-generation">Key Concepts: Node ID Generation</a>).</p>
 <hr />
 <h2 id="provenance-binding">Provenance Binding<a class="headerlink" href="#provenance-binding" title="Permanent link">&para;</a></h2>
