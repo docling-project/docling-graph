@@ -2,6 +2,175 @@
 
 <!-- version list -->
 
+## v1.10.0 (2026-12-03)
+
+### Bug Fixes
+
+- **chunker**: Keep markdown tables as tables with repeated headers
+  ([`02e1487`](https://github.com/docling-project/docling-graph/commit/02e1487c5a3e1ea8a275bb3dd6d320379da07988))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **core**: Keep digit groups distinct and ignore word-edge punctuation in identity keys
+  ([`bc1f2ef`](https://github.com/docling-project/docling-graph/commit/bc1f2ef68a173cfc7ed73b4c8d8c6b9e5391fa8f))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **dense**: Link orphan children, fit fill context to the model window, repair split tables
+  ([`52ea726`](https://github.com/docling-project/docling-graph/commit/52ea726fc13edce1eb2b6cf94d239262cb064652))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **extraction**: Size auto contract on expected output and escalate failed direct calls to dense
+  ([`e466802`](https://github.com/docling-project/docling-graph/commit/e466802076bc223ec7b41595f72209a74e7d37f9))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **llm**: Pass max_tokens per call and keep call diagnostics per thread
+  ([`f8fb750`](https://github.com/docling-project/docling-graph/commit/f8fb75039bed7403e326a1d856e4e8d6e5304867))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **merge**: Join cross-document splits that describe the same instance
+  ([`ac12361`](https://github.com/docling-project/docling-graph/commit/ac123610c27fab273f132a94c2d3691945d786e0))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **provenance**: Match whole terms and locate only on values unique to a node
+  ([`2599811`](https://github.com/docling-project/docling-graph/commit/2599811f126d4161b2ab36d3c28d49bdbadb1c2d))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **templategen**: Isolate per-unit induction failures
+  ([`d231c77`](https://github.com/docling-project/docling-graph/commit/d231c7735f260b956c60d29077181757da70ecc7))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **templategen**: Unicode-safe names, nullable refs and single agreed identity
+  ([`3d092af`](https://github.com/docling-project/docling-graph/commit/3d092afe692e5f70f87b2520d4e926f9da7e8f47))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+### Chores
+
+- **deps**: Bump mail-parser from 4.4.0 to 4.6.3
+  ([`0fa7f1b`](https://github.com/docling-project/docling-graph/commit/0fa7f1b57c15a02ae78c0d12bc522666a0489795))
+
+Bumps [mail-parser](https://github.com/SpamScope/mail-parser) from 4.4.0 to 4.6.3. - [Release
+  notes](https://github.com/SpamScope/mail-parser/releases) -
+  [Commits](https://github.com/SpamScope/mail-parser/compare/4.4.0...4.6.3)
+
+--- updated-dependencies: - dependency-name: mail-parser dependency-version: 4.6.3
+
+dependency-type: indirect ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+- **deps**: Bump mistune from 3.3.3 to 3.3.4
+  ([`f6e023e`](https://github.com/docling-project/docling-graph/commit/f6e023e360ed0a3cb2b3895a2bad7b2b831c36c8))
+
+Bumps [mistune](https://github.com/lepture/mistune) from 3.3.3 to 3.3.4. - [Release
+  notes](https://github.com/lepture/mistune/releases) -
+  [Changelog](https://github.com/lepture/mistune/blob/main/docs/changes.rst) -
+  [Commits](https://github.com/lepture/mistune/compare/v3.3.3...v3.3.4)
+
+--- updated-dependencies: - dependency-name: mistune dependency-version: 3.3.4
+
+dependency-type: indirect ...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+### Documentation
+
+- **install**: Describe optional docling extra, batched cypher, usage tracking and node id stability
+  ([`3633fa6`](https://github.com/docling-project/docling-graph/commit/3633fa6b9ddda0a52fb91e1def543c8dba62c7e8))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **readme**: Condense capabilities and add docling extra upgrade notice
+  ([`947dfd2`](https://github.com/docling-project/docling-graph/commit/947dfd251a46d18e73a73af665013773969e90bb))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **readme**: List html and office files as supported by the base install
+  ([`2f6132f`](https://github.com/docling-project/docling-graph/commit/2f6132f0fa2c5ab81510a7e60ca005df12382b48))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **usage**: Document large merges, fill recovery and template vocabulary sharing
+  ([`2e469d5`](https://github.com/docling-project/docling-graph/commit/2e469d5cc4a52ea3447dcedd65d0f316103bd15e))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+### Features
+
+- **dense**: Align fills by identity and recover failed fills
+  ([`a40d577`](https://github.com/docling-project/docling-graph/commit/a40d577703549785e9a0582224933431595c669a))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **dense**: Merge mention excerpts and recheck fields missed for a minority of siblings
+  ([`42f3c14`](https://github.com/docling-project/docling-graph/commit/42f3c14965d54f63676a4de6da2a63c7aa33f87b))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **deps**: Make local docling conversion an optional extra
+  ([`888b996`](https://github.com/docling-project/docling-graph/commit/888b996f726c72501074d4a98d7d80888e7d70a5))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **deps**: Read html and office files without the docling extra
+  ([`0dbdaa6`](https://github.com/docling-project/docling-graph/commit/0dbdaa64ac7f609df0957d9b477c36d5e0d2fb8c))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **evaluation**: Add token accounting, replay client and regression harness
+  ([`fa1c97c`](https://github.com/docling-project/docling-graph/commit/fa1c97c92c2f40d57cacc862ef527ad30eb758ad))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **merge**: Add batched cypher export, inputs manifest and html toggle
+  ([`2c20f93`](https://github.com/docling-project/docling-graph/commit/2c20f93179183c21d507134c036441bfbdfaa0b0))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **templategen**: Share vocabulary across documents and gate enum members and quotes
+  ([`da146a8`](https://github.com/docling-project/docling-graph/commit/da146a8417a208b720285ee34466ce4d5f6b67b1))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+### Performance Improvements
+
+- **dense**: Prune unused schema defs and send fill schema once
+  ([`3db09c2`](https://github.com/docling-project/docling-graph/commit/3db09c250efdaa8ed146893cc55613c32a6a1d07))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **merge**: Index alias containment candidates and propose them once
+  ([`a21e391`](https://github.com/docling-project/docling-graph/commit/a21e3914523b7b535f7ab78d337510661676d919))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+### Refactoring
+
+- **core**: Move template loader to core, drop dead code, classify provider errors
+  ([`75a7968`](https://github.com/docling-project/docling-graph/commit/75a796881fa689f91cf7355c08db00f6dc9e7638))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+### Testing
+
+- **config**: Use a single pytest configuration
+  ([`741b79b`](https://github.com/docling-project/docling-graph/commit/741b79b331590b442a98ca778416771edaa095e6))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+- **evaluation**: Cover graph scoring and auto contract escalation
+  ([`813a659`](https://github.com/docling-project/docling-graph/commit/813a659eb0d1d526bdea0a87dca7deb872a94ac9))
+
+Signed-off-by: Ayoub EL BOUCHTILI <ayoub.elbouchtili@fr.ibm.com>
+
+
 ## v1.9.2 (2026-11-08)
 
 ### Bug Fixes
