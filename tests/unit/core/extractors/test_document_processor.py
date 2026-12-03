@@ -563,7 +563,7 @@ def test_pdf_without_local_models_gives_an_actionable_error(mock_converter_class
 
     processor = DocumentProcessor()
 
-    with pytest.raises(ConfigurationError, match="local docling models") as excinfo:
+    with pytest.raises(ConfigurationError, match="layout, OCR and table models") as excinfo:
         processor.convert_to_docling_doc("report.PDF")
 
     assert "docling-graph[docling]" in excinfo.value.details["install_command"]
@@ -587,9 +587,26 @@ def test_missing_format_backend_is_reported_as_missing_install(mock_converter_cl
     from docling_graph.exceptions import ConfigurationError
 
     mock_converter_class.return_value.convert.side_effect = ModuleNotFoundError(
-        "No module named 'torch'"
+        "No module named 'torch'", name="torch"
     )
     processor = DocumentProcessor()
 
-    with pytest.raises(ConfigurationError, match="local docling models"):
+    with pytest.raises(ConfigurationError, match="layout, OCR and table models"):
         processor.convert_to_docling_doc("scan.unknownext")
+
+
+@patch("docling_graph.core.extractors.document_processor.DocumentConverter")
+def test_missing_parser_is_not_reported_as_missing_models(mock_converter_class):
+    from docling_graph.exceptions import ConfigurationError
+
+    mock_converter_class.return_value.convert.side_effect = ModuleNotFoundError(
+        "No module named 'mailparser'", name="mailparser"
+    )
+    processor = DocumentProcessor()
+
+    with pytest.raises(ConfigurationError, match="parser library") as excinfo:
+        processor.convert_to_docling_doc("message.eml")
+
+    assert "models" not in str(excinfo.value).split("No models")[0]
+    assert excinfo.value.details["missing_module"] == "mailparser"
+    assert "docling-graph[docling]" in excinfo.value.details["install_command"]

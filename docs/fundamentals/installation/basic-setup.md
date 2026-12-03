@@ -10,17 +10,17 @@ Install the latest release from PyPI:
 pip install "docling-graph[docling]"
 ```
 
-This installs the package with LiteLLM (for remote and local LLM backends) and the full Docling stack, so PDFs, images and Office documents are converted on your machine.
+This installs the package with LiteLLM (for remote and local LLM backends) and the full Docling stack, so PDFs and images are converted on your machine.
 
 #### Choosing what to install
 
 | Install | Use it when | Converts locally |
 |---|---|---|
-| `pip install docling-graph` | Inputs are already converted (DoclingDocument JSON, DocLang, Markdown, plain text), or conversion runs on a remote docling-serve (`docling_serve_url`) | Markdown and plain text only |
-| `pip install "docling-graph[docling]"` | You pass PDFs, images or Office documents and convert them locally | Everything Docling supports |
+| `pip install docling-graph` | Inputs are already converted (DoclingDocument JSON, DocLang, Markdown, plain text), are HTML or Office files, or conversion runs on a remote docling-serve (`docling_serve_url`) | Markdown, plain text, HTML, Word, PowerPoint, Excel |
+| `pip install "docling-graph[docling]"` | You pass PDFs or images and convert them locally | Everything Docling supports |
 | `pip install "docling-graph[vlm]"` | You use the VLM backend (local NuExtract models) | Everything, plus VLM extraction |
 
-The base install depends on `docling-slim` and does not pull PyTorch or the Docling layout, OCR and table models (about 0.6 GB instead of several GB). Passing a PDF or image to a base install stops with a message naming the extra to add; nothing is downloaded behind your back.
+The base install depends on `docling-slim` and does not pull PyTorch or the Docling layout, OCR and table models (about 0.6 GB instead of several GB). It does include the small parsers Docling uses for HTML and Office files (BeautifulSoup, python-docx, python-pptx, openpyxl; about 6 MB), which need no models. Passing a PDF or image to a base install stops with a message naming the extra to add; nothing is downloaded behind your back.
 
 **Verify installation:**
 
@@ -358,8 +358,8 @@ After installation, verify:
 ### Disk Usage
 
 ```
-Base install:        ~0.6 GB (no PyTorch; already-converted inputs)
-With [docling]:      ~5-6 GB (local conversion of PDFs, images, Office files)
+Base install:        ~0.6 GB (no PyTorch; converted inputs, HTML, Office)
+With [docling]:      ~5-6 GB (local conversion of PDFs and images)
 With models:         ~20 GB (varies by model)
 ```
 

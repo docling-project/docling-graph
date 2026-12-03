@@ -18,6 +18,8 @@ The pipeline automatically detects and validates input types, routing them throu
 
 Docling Graph does not whitelist extensions. Any file or URL is sent to Docling; [Docling supported formats](https://docling-project.github.io/docling/usage/supported_formats/) include PDF, Office (DOCX, XLSX, PPTX), images, HTML, Markdown, LaTeX, AsciiDoc, CSV. Unsupported formats produce a Docling conversion error (e.g. `ExtractionError: Conversion failed in Docling: ...`).
 
+The base install (`pip install docling-graph`) reads Markdown, plain text, DoclingDocument JSON, DocLang, HTML and Office files (DOCX, PPTX, XLSX). PDFs and images need Docling's models, installed with `pip install "docling-graph[docling]"`, or a remote docling-serve instance. Other formats (email, LaTeX, OpenDocument, ...) need a parser the base install does not carry; the error names the missing module, and the `docling` extra includes them all.
+
 ---
 
 ### Document inputs (files, raw text)

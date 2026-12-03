@@ -100,6 +100,51 @@ def test_docling_document_json_input_extracts_without_local_models(
     assert context.knowledge_graph.number_of_nodes() == 2
 
 
+def _html_source(tmp_path: Path) -> Path:
+    source = tmp_path / "page.html"
+    source.write_text(
+        "<html><body><h1>Acme Corp</h1><p>Contact: Jane Doe, jane@acme.com</p></body></html>"
+    )
+    return source
+
+
+def _office_sources(tmp_path: Path) -> list[Path]:
+    import docx
+    import openpyxl
+    import pptx
+
+    word = docx.Document()
+    word.add_heading("Acme Corp", 1)
+    word.add_paragraph("Contact: Jane Doe, jane@acme.com")
+    word.save(tmp_path / "doc.docx")
+    slides = pptx.Presentation()
+    slide = slides.slides.add_slide(slides.slide_layouts[1])
+    slide.shapes.title.text = "Acme Corp"
+    slide.placeholders[1].text = "Contact: Jane Doe, jane@acme.com"
+    slides.save(tmp_path / "deck.pptx")
+    sheet = openpyxl.Workbook()
+    sheet.active.append(["Company", "Contact"])
+    sheet.active.append(["Acme Corp", "jane@acme.com"])
+    sheet.save(tmp_path / "book.xlsx")
+    return [tmp_path / "doc.docx", tmp_path / "deck.pptx", tmp_path / "book.xlsx"]
+
+
+def test_html_converts_without_local_models(tmp_path: Path) -> None:
+    from docling_graph.core.extractors.document_processor import DocumentProcessor
+
+    document = DocumentProcessor().convert_to_docling_doc(str(_html_source(tmp_path)))
+    assert "jane@acme.com" in document.export_to_markdown()
+
+
+def test_office_files_convert_without_local_models(tmp_path: Path) -> None:
+    from docling_graph.core.extractors.document_processor import DocumentProcessor
+
+    processor = DocumentProcessor()
+    for source in _office_sources(tmp_path):
+        document = processor.convert_to_docling_doc(str(source))
+        assert "Acme Corp" in document.export_to_markdown(), source.name
+
+
 @pytest.mark.skipif(not EXPECT_SLIM, reason="a full install converts PDFs locally")
 @pytest.mark.parametrize("processing_mode", ["many-to-one", "one-to-one"])
 def test_pdf_input_explains_what_to_install(tmp_path: Path, processing_mode: str) -> None:
