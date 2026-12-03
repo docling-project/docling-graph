@@ -267,7 +267,7 @@ uv run docling-graph convert small_doc.pdf \
 
 `--extraction-contract` accepts `auto` (default), `direct`, or `dense`:
 
-- `auto` (default) — resolves to `direct` or `dense` per document once its converted size is known: `direct` only when a single call fits both the model's context window and its output-token budget. The decision is logged as `[AutoContract] Resolved contract=... (...)` with the token estimates that drove it.
+- `auto` (default) — resolves to `direct` or `dense` per document once its converted size is known: `direct` only when a single call fits both the model's context window and its output-token budget (or the template has no lists, so the answer is bounded). An auto-selected direct call that comes back empty or truncated is redone as dense. The decision is logged as `[AutoContract] Resolved contract=... (...)` with the token estimates that drove it.
 - `direct` — always a single full-document call, fastest for documents that fit the model.
 - `dense` — always two-phase skeleton-then-flesh over chunks; scales to documents far beyond the model's context window.
 
