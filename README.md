@@ -34,25 +34,25 @@ This toolkit supports two extraction paths: **local VLM extraction** via Docling
 
 ## Key Capabilities
 
-- **✍🏻 Ingest:** Any [Docling-supported format](https://docling-project.github.io/docling/usage/supported_formats/) (PDF, images, Office, Markdown) plus [DocLang](https://github.com/doclang-project/doclang), converted locally or on a remote [docling-serve](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/) instance.
+- **✍🏻 Ingest:** [Docling-supported formats](https://docling-project.github.io/docling/usage/supported_formats/?utm_source=chatgpt.com) and [DocLang](https://github.com/doclang-project/doclang?utm_source=chatgpt.com), with local or remote conversion via [docling-serve](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/?utm_source=chatgpt.com).
 
-- **🧠 Extract:** [LLM or VLM backends](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/backend-selection/) with [chunking](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/chunking-strategies/), [processing modes](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/processing-modes/) and a [dense](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/dense-extraction/) skeleton-then-flesh mode for complex documents.
+- **🧠 Extract:** LLM and VLM [backends](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/backend-selection/?utm_source=chatgpt.com), [chunking](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/chunking-strategies/?utm_source=chatgpt.com) and [dense extraction](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/dense-extraction/?utm_source=chatgpt.com) for complex documents.
 
-- **💎 Build:** Pydantic to [NetworkX](https://docling-project.github.io/docling-graph/fundamentals/graph-management/graph-conversion/) directed graphs with stable IDs and deterministic [provenance](https://docling-project.github.io/docling-graph/fundamentals/graph-management/provenance/) (chunk, page, bounding box) at no extra LLM cost.
+- **💎 Build:** Pydantic to [NetworkX](https://docling-project.github.io/docling-graph/fundamentals/graph-management/graph-conversion/?utm_source=chatgpt.com) directed graphs with stable IDs and deterministic [provenance](https://docling-project.github.io/docling-graph/fundamentals/graph-management/provenance/?utm_source=chatgpt.com).
 
-- **🔗 Merge:** [Fuse](https://docling-project.github.io/docling-graph/usage/cli/merge-command/) many graphs into one: audited, deterministic, no LLM calls.
+- **🔗 Merge:** [Fuse multiple graphs](https://docling-project.github.io/docling-graph/usage/cli/merge-command/?utm_source=chatgpt.com) deterministically, with full auditability and no additional LLM calls.
 
-- **📦 Export and inspect:** [CSV, Cypher, JSON](https://docling-project.github.io/docling-graph/fundamentals/graph-management/export-formats/), [interactive HTML](https://docling-project.github.io/docling-graph/fundamentals/graph-management/visualization/) and [debug traces](https://docling-project.github.io/docling-graph/usage/advanced/trace-data-debugging/).
+- **📦 Export & inspect:** [CSV, Cypher](https://docling-project.github.io/docling-graph/fundamentals/graph-management/export-formats/?utm_source=chatgpt.com) and other KG-friendly formats, as well as [debug traces](https://docling-project.github.io/docling-graph/usage/advanced/trace-data-debugging/?utm_source=chatgpt.com).
 
-- **🧩 Generate templates:** [Induce](https://docling-project.github.io/docling-graph/usage/cli/template-command/) Pydantic templates from example documents or compile them from ontologies (OWL, LinkML, JSON Schema).
+- **🧩 Generate templates:** [Induce](https://docling-project.github.io/docling-graph/usage/cli/template-command/?utm_source=chatgpt.com) Pydantic templates from documents or ontologies (OWL, LinkML, etc).
 
 ### Latest Changes
 
-- **🪶 Lightweight install:** The base package no longer pulls PyTorch or the Docling models. Local conversion of PDFs, images and Office files is now the [docling extra](https://docling-project.github.io/docling-graph/fundamentals/installation/basic-setup/).
+- **🪶 Lightweight install:** No PyTorch by default. Local document conversion is available via [docling extra](https://docling-project.github.io/docling-graph/fundamentals/installation/basic-setup/?utm_source=chatgpt.com).
 
-- **✨ Reliable dense extraction:** [Fill recovery](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/dense-extraction/) keeps instances a failed call would have dropped, links children to the right parent, fits every call to the model's context window, and reports token usage per run.
+- **✨ Reliable dense extraction:** [Fill recovery](https://docling-project.github.io/docling-graph/fundamentals/extraction-process/dense-extraction/?utm_source=chatgpt.com) preserves failed instances, fixes parent-child links, and more.
 
-- **🚀 Merging at scale:** [Merge](https://docling-project.github.io/docling-graph/usage/cli/merge-command/) thousands of graphs in one pass, with `--inputs-file`, batched Cypher export and alias detection that stays fast on large corpora.
+- **🚀 Merging at scale:** [Merge](https://docling-project.github.io/docling-graph/usage/cli/merge-command/?utm_source=chatgpt.com) thousands of graphs, batched Cypher export and scalable alias detection.
 
 
 ## Quick Start
@@ -63,31 +63,52 @@ This toolkit supports two extraction paths: **local VLM extraction** via Docling
 
 ### Installation
 
-> [!WARNING]
-> **Upgrading from 1.9 or earlier:** Docling is now an optional dependency. A plain `pip install docling-graph` only reads already-converted documents (DoclingDocument JSON, DocLang, Markdown, plain text). To process PDFs, images or Office files, do one of the following:
->
-> - install the local converter: `pip install "docling-graph[docling]"`
-> - or convert on a remote [docling-serve](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/) instance: `docling-graph convert doc.pdf --docling-serve-url http://localhost:5001 ...`
->
-> Without either, such inputs raise a `ConfigurationError` that names the missing extra.
+#### Lightweight installation (recommended)
+
+If your documents are already converted into a supported format (`DoclingDocument`, `DocLang`, Markdown, or plain text), or you use a remote [docling-serve](https://github.com/docling-project/docling-serve) instance for document conversion, install the base package:
+
+```bash
+pip install docling-graph
+```
+
+This avoids installing PyTorch and Docling conversion models, keeping the installation lightweight (approximately 500 MB instead of several GB).
+
+#### Full installation (local document conversion)
+
+To process PDFs, images, and Office documents locally, install the optional Docling dependencies:
 
 ```bash
 pip install "docling-graph[docling]"
 ```
 
-This installs the package with LiteLLM for remote and local LLM providers, plus the full Docling stack to convert PDFs, images and Office documents on your machine.
+This includes the Docling stack required for local document conversion, along with LiteLLM support for local and remote LLM providers.
 
-If your documents are already converted — DoclingDocument JSON, DocLang or Markdown — or you convert them remotely with [docling-serve](https://github.com/docling-project/docling-serve), the base install is enough and skips PyTorch and the Docling models entirely (about 0.6 GB instead of several GB):
-```bash
-pip install docling-graph
-```
+#### Optional VLM support
 
-VLM backend support requires the `vlm` extra:
+To enable Vision-Language Model (VLM) capabilities for document processing, install the additional `vlm` extra:
+
 ```bash
 pip install "docling-graph[vlm]"
 ```
 
-For detailed installation instructions (including optional extras and GPU setup), see [Installation Guide](https://docling-project.github.io/docling-graph/fundamentals/installation/).
+#### Remote document conversion
+
+Alternatively, you can process PDFs, images, and Office documents using a remote [docling-serve](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/) instance without installing the full Docling stack locally.
+
+For example:
+
+```bash
+docling-graph convert doc.pdf --docling-serve-url http://localhost:5001 ...
+```
+
+> [!NOTE]
+> **Upgrading from v1.9 or earlier?**
+>
+> Starting with this version, Docling is an optional dependency. The base installation only supports pre-converted documents (`DoclingDocument`, `DocLang`, Markdown, or plain text).
+>
+> To process PDFs, images, or Office documents, install `docling-graph[docling]` or configure a remote `docling-serve` instance. Attempting local conversion without either configuration raises a `ConfigurationError`.
+
+For comprehensive installation instructions, including all available optional extras and GPU configuration, see the [Installation Guide](https://docling-project.github.io/docling-graph/fundamentals/installation/).
 
 ### API Key Setup (Remote Inference)
 

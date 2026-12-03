@@ -26,7 +26,7 @@ from ....protocols import (
 from ...utils.dict_merger import merge_pydantic_models
 from ...utils.doclang_format import content_chars
 from ...utils.root_identity import repair_root_identity
-from ..contracts.auto import resolve_auto_contract
+from ..contracts.auto import resolve_auto_contract, template_output_scales_with_document
 from ..contracts.dense.strategy_ops import extract_dense_from_document, extract_dense_from_text
 from ..document_processor import DocumentProcessor
 from ..extractor_base import BaseExtractor
@@ -236,7 +236,12 @@ class ManyToOneStrategy(BaseExtractor):
             logger.debug(f"Traceback:\n{traceback.format_exc()}")
             return [], None
 
-    def _resolve_contract(self, backend: TextExtractionBackendProtocol, markdown: str) -> str:
+    def _resolve_contract(
+        self,
+        backend: TextExtractionBackendProtocol,
+        markdown: str,
+        template: Type[BaseModel] | None = None,
+    ) -> str:
         """Resolve the effective contract for this document.
 
         Explicit contracts pass through. "auto" picks direct when a single
@@ -267,9 +272,39 @@ class ManyToOneStrategy(BaseExtractor):
             output_budget_tokens=output_budget,
             context_limit_tokens=context_limit if isinstance(context_limit, int) else None,
             chunking_available=chunking_available,
+            output_scales_with_document=(
+                template_output_scales_with_document(template) if template is not None else True
+            ),
         )
         logger.info("Resolved %s", decision.describe(), extra={"component": "AutoContract"})
         return decision.contract
+
+    def _direct_escalation_reason(
+        self,
+        backend: TextExtractionBackendProtocol,
+        effective_contract: str,
+        model: BaseModel | None,
+    ) -> str | None:
+        """Why an auto-selected direct call should be redone as dense, if at all.
+
+        "auto" predicts from the document's size; when the prediction was
+        direct and the call came back empty (refused for length, unparseable)
+        or cut off at the output limit, the document was a dense one after all.
+        Explicit contracts are never second-guessed, and a direct call that was
+        itself the fallback of a failed dense run is final.
+        """
+        if self._extraction_contract != "auto" or effective_contract != "direct":
+            return None
+        if getattr(self.doc_processor, "chunker", None) is None or not hasattr(
+            backend, "extract_from_chunk_batches"
+        ):
+            return None
+        if model is None:
+            return "returned no result"
+        diagnostics = getattr(backend, "last_call_diagnostics", None)
+        if isinstance(diagnostics, dict) and diagnostics.get("truncated"):
+            return "was cut off at the output limit"
+        return None
 
     def _resolve_llm_format(
         self,
@@ -345,7 +380,7 @@ class ManyToOneStrategy(BaseExtractor):
             ):
                 backend.trace_data = self.trace_data
 
-            effective_contract = self._resolve_contract(backend, text)
+            effective_contract = self._resolve_contract(backend, text, template)
             self._resolve_llm_format(backend, effective_contract, text_input=True)
             if effective_contract == "dense" and hasattr(backend, "extract_from_chunk_batches"):
                 model, extraction_time = extract_dense_from_text(
@@ -411,6 +446,22 @@ class ManyToOneStrategy(BaseExtractor):
                         "metadata": extraction_metadata,
                     },
                 )
+
+            escalation = self._direct_escalation_reason(backend, effective_contract, model)
+            if escalation:
+                logger.warning(
+                    "Direct extraction %s; auto contract is retrying with dense extraction",
+                    escalation,
+                )
+                dense_model, _dense_time = extract_dense_from_text(
+                    backend=backend,
+                    doc_processor=self.doc_processor,
+                    text=text,
+                    template=template,
+                )
+                if dense_model:
+                    repair_root_identity(dense_model)
+                    return [dense_model], None
 
             if model:
                 logger.info("Direct text extraction successful")
@@ -487,7 +538,7 @@ class ManyToOneStrategy(BaseExtractor):
             ):
                 backend.trace_data = self.trace_data
 
-            effective_contract = self._resolve_contract(backend, full_markdown)
+            effective_contract = self._resolve_contract(backend, full_markdown, template)
             if self._resolve_llm_format(backend, effective_contract):
                 # The text above was serialized before the format resolution;
                 # re-serialize so the LLM sees the resolved format.
@@ -558,6 +609,23 @@ class ManyToOneStrategy(BaseExtractor):
                         "metadata": direct_extraction_metadata,
                     },
                 )
+
+            escalation = self._direct_escalation_reason(backend, effective_contract, model)
+            if escalation:
+                logger.warning(
+                    "Direct extraction %s; auto contract is retrying with dense extraction",
+                    escalation,
+                )
+                dense_model, _dense_time = extract_dense_from_document(
+                    backend=backend,
+                    doc_processor=self.doc_processor,
+                    document=document,
+                    template=template,
+                    trace_data=self.trace_data if hasattr(self, "trace_data") else None,
+                )
+                if dense_model:
+                    repair_root_identity(dense_model, document_stem=getattr(document, "name", None))
+                    return [dense_model], document
 
             if model:
                 logger.info("Direct extraction successful")
