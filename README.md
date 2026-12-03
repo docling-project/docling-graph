@@ -65,7 +65,7 @@ This toolkit supports two extraction paths: **local VLM extraction** via Docling
 
 #### Lightweight installation (recommended)
 
-If your documents are already converted into a supported format (`DoclingDocument`, `DocLang`, Markdown, or plain text), or you use a remote [docling-serve](https://github.com/docling-project/docling-serve) instance for document conversion, install the base package:
+If your documents are already converted into a supported format (`DoclingDocument`, `DocLang`, Markdown, or plain text), are HTML pages or Word, PowerPoint and Excel files, or you use a remote [docling-serve](https://github.com/docling-project/docling-serve) instance for document conversion, install the base package:
 
 ```bash
 pip install docling-graph
@@ -75,7 +75,7 @@ This avoids installing PyTorch and Docling conversion models, keeping the instal
 
 #### Full installation (local document conversion)
 
-To process PDFs, images, and Office documents locally, install the optional Docling dependencies:
+To process PDFs and images locally, which needs Docling's layout, OCR and table models, install the optional Docling dependencies:
 
 ```bash
 pip install "docling-graph[docling]"
@@ -93,7 +93,7 @@ pip install "docling-graph[vlm]"
 
 #### Remote document conversion
 
-Alternatively, you can process PDFs, images, and Office documents using a remote [docling-serve](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/) instance without installing the full Docling stack locally.
+Alternatively, you can process PDFs and images using a remote [docling-serve](https://docling-project.github.io/docling-graph/fundamentals/pipeline-configuration/docling-serve/) instance without installing the full Docling stack locally.
 
 For example:
 
@@ -104,9 +104,9 @@ docling-graph convert doc.pdf --docling-serve-url http://localhost:5001 ...
 > [!NOTE]
 > **Upgrading from v1.9 or earlier?**
 >
-> Starting with this version, Docling is an optional dependency. The base installation only supports pre-converted documents (`DoclingDocument`, `DocLang`, Markdown, or plain text).
+> Starting with this version, Docling is an optional dependency. The base installation reads pre-converted documents (`DoclingDocument`, `DocLang`, Markdown, or plain text), HTML, and Word, PowerPoint and Excel files.
 >
-> To process PDFs, images, or Office documents, install `docling-graph[docling]` or configure a remote `docling-serve` instance. Attempting local conversion without either configuration raises a `ConfigurationError`.
+> To process PDFs or images, install `docling-graph[docling]` or configure a remote `docling-serve` instance. Attempting local conversion without either configuration raises a `ConfigurationError`.
 
 For comprehensive installation instructions, including all available optional extras and GPU configuration, see the [Installation Guide](https://docling-project.github.io/docling-graph/fundamentals/installation/).
 
