@@ -1386,7 +1386,7 @@ chunking-openai = [
 
 [[package]]
 name = "docling-graph"
-version = "1.9.2"
+version = "1.10.0"
 source = { editable = "." }
 default-groups = ["dev", "notebook", "test"]
 dependencies = [
@@ -1494,7 +1494,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.31,<3.0" },
     { name = "rich", specifier = ">=13,<16" },
     { name = "tenacity", specifier = ">=9.1.4" },
-    { name = "typer", extras = ["all"], specifier = ">=0.12,<1.0.0" },
+    { name = "typer", specifier = ">=0.12,<1.0.0" },
 ]
 provides-extras = ["docling", "vlm", "bedrock", "semantic", "templategen"]
 
