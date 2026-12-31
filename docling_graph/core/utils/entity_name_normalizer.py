@@ -96,14 +96,18 @@ def canonicalize_identity_for_dedup(field_name: str, value: Any) -> str:
       Separators BETWEEN TWO DIGITS are kept as one canonical mark, because
       there they delimit numbers: "1.5" is not "15", "1.10" is not "11.0", and
       "2024-001", "2024/001", "2024 001" all become "2024.001".
+      If a non-empty value contains no letters or digits (e.g. symbol- or
+      emoji-only ids, including VS16 emoji), fall back to the NFC-casefolded
+      stripped value so distinct symbols do not collapse onto one key.
     """
     if value is None:
         return ""
     if field_name in _NAME_DEDUP_FIELDS and isinstance(value, str):
         return normalize_entity_name(value)
-    text = str(value).strip().replace(_DIGIT_GROUP_PLACEHOLDER, " ")
-    if not text:
+    raw = str(value).strip()
+    if not raw:
         return ""
+    text = raw.replace(_DIGIT_GROUP_PLACEHOLDER, " ")
     folded = _fold_diacritics(text).casefold()
     # Unicode-aware: an ASCII-only [a-z0-9] filter erased every non-Latin
     # value to "", so distinct Chinese/Cyrillic/Greek ids shared one key.
@@ -112,8 +116,13 @@ def canonicalize_identity_for_dedup(field_name: str, value: Any) -> str:
     # A control character stands in for the digit-group mark while filtering,
     # so punctuation that is merely present in the value is still dropped.
     marked = _DIGIT_GROUP_SEPARATOR.sub(_DIGIT_GROUP_PLACEHOLDER, folded)
-    return "".join(
+    canonical = "".join(
         _DIGIT_GROUP_MARK if ch == _DIGIT_GROUP_PLACEHOLDER else ch
         for ch in marked
         if ch == _DIGIT_GROUP_PLACEHOLDER or unicodedata.category(ch)[0] in "LNM"
     )
+    if any(unicodedata.category(ch)[0] in "LN" for ch in canonical):
+        return canonical
+    # Fall back to NFC-casefolded raw text when no letter/digit survived
+    # (prevents symbol/emoji ids and VS16 marks like U+FE0F from colliding).
+    return unicodedata.normalize("NFC", raw).casefold()
