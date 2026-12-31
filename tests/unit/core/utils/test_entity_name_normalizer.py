@@ -228,3 +228,29 @@ def test_word_edge_punctuation_is_ignored_in_names(a, b):
 
 def test_punctuation_only_name_normalizes_to_empty():
     assert normalize_entity_name("...") == ""
+
+
+def test_canonicalize_identity_for_dedup_keeps_symbol_and_emoji_values_distinct():
+    rocket = canonicalize_identity_for_dedup("code", "🚀")
+    globe = canonicalize_identity_for_dedup("code", "🌍")
+    assert rocket
+    assert globe
+    assert rocket != globe
+    assert canonicalize_identity_for_dedup("code", "★") != canonicalize_identity_for_dedup(
+        "code", "☆"
+    )
+    assert canonicalize_identity_for_dedup("code", "  🚀  ") == rocket
+
+
+def test_canonicalize_identity_for_dedup_keeps_vs16_emoji_distinct():
+    sun = canonicalize_identity_for_dedup("code", "☀️")
+    heart = canonicalize_identity_for_dedup("code", "❤️")
+    assert sun
+    assert heart
+    assert sun != heart
+
+
+def test_canonicalize_identity_for_dedup_blank_values_stay_empty():
+    assert canonicalize_identity_for_dedup("code", None) == ""
+    assert canonicalize_identity_for_dedup("code", "") == ""
+    assert canonicalize_identity_for_dedup("code", "   ") == ""

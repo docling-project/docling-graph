@@ -30,6 +30,7 @@ from docling_graph.core.provenance import (
     text_hash as _chunk_text_hash,
 )
 from docling_graph.core.utils.entity_name_normalizer import (
+    _fold_diacritics,
     canonicalize_identity_for_dedup,
     normalize_entity_name,
 )
@@ -180,15 +181,15 @@ _NUMERIC_ID_FIELD = re.compile(r"(^|_)(number|no|num|ref|reference)(_|$)", re.IG
 _ROOT_ID_EXCERPT_CHARS = 2500
 _ROOT_ID_MAX_VALUE_CHARS = 80
 _ROOT_ID_FURNITURE_CHARS = 1500
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
 _PAGE_FURNITURE = re.compile(r"<page_(?:header|footer)>(.*?)</page_(?:header|footer)>", re.DOTALL)
 _MARKUP_TAG = re.compile(r"<[^>]+>")
 
 
 def _squash_anchor(text: str) -> str:
-    """Lowercased [a-z0-9]-only projection for verbatim-anchoring checks
-    (tolerates OCR spacing, ligatures, and PUA punctuation glyphs)."""
-    return _NON_ALNUM.sub("", unicodedata.normalize("NFKD", text).casefold())
+    """Casefolded letters/digits/marks projection for verbatim-anchoring checks
+    (tolerates OCR spacing, ligatures, accents, and PUA punctuation glyphs)."""
+    folded = _fold_diacritics(text).casefold()
+    return "".join(ch for ch in folded if unicodedata.category(ch)[0] in "LNM")
 
 
 def _page_furniture_lines(full_text: str) -> str:
@@ -770,9 +771,7 @@ _TEXT_ANCHOR_MIN_VALUE_CHARS = 4
 
 def _fold_text(raw: str) -> str:
     """Accent/case/whitespace-insensitive form for verbatim containment."""
-    text = unicodedata.normalize("NFKD", raw)
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    return " ".join(text.lower().split())
+    return " ".join(_fold_diacritics(raw).casefold().split())
 
 
 def _text_phrase_key(raw: str) -> str:
@@ -781,10 +780,18 @@ def _text_phrase_key(raw: str) -> str:
     Compatible with ``normalize_entity_name`` output: both reduce to uppercase
     words joined by underscores, so a normalized entity name padded with
     underscores matches iff it appears as a contiguous word sequence."""
-    text = unicodedata.normalize("NFKD", raw)
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    words = [w for w in re.split(r"[^0-9A-Za-z]+", text) if w]
-    return "_" + "_".join(w.upper() for w in words) + "_"
+    text = _fold_diacritics(raw)
+    words: list[str] = []
+    current: list[str] = []
+    for ch in text:
+        if unicodedata.category(ch)[0] in "LNM":
+            current.append(ch)
+        elif current:
+            words.append("".join(current).upper())
+            current.clear()
+    if current:
+        words.append("".join(current).upper())
+    return "_" + "_".join(words) + "_"
 
 
 def _build_chunk_owner_map(
@@ -1902,8 +1909,9 @@ class DenseOrchestrator:
         """Non-root nodes carrying an identifier value the batch text does not contain.
 
         Compared on the alphanumeric projection, so spacing, casing, accents
-        and punctuation never cause a mismatch. Values with no Latin
-        alphanumerics cannot be checked this way and are left alone.
+        and punctuation never cause a mismatch. Values with fewer than
+        _VERIFY_ID_MIN_CHARS letters, digits, or marks cannot be checked this
+        way and are left alone.
         """
         missing: list[dict[str, Any]] = []
         for node in nodes:

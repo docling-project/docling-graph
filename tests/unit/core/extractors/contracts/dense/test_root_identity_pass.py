@@ -132,3 +132,39 @@ def test_resolve_survives_llm_exception() -> None:
 def test_squash_anchor_folds_ocr_and_pua_glyphs() -> None:
     assert _squash_anchor("HABITATION_0725") == "habitation0725"
     assert _squash_anchor("steady state fl ow") == _squash_anchor("steady state flow")
+
+
+def test_squash_anchor_preserves_non_latin_and_script_marks() -> None:
+    assert _squash_anchor("北京-01") == "北京01"
+    assert _squash_anchor("Москва (№42)") == "москваno42"  # noqa: RUF001
+    assert _squash_anchor("Αθήνα") == "αθηνα"
+    assert _squash_anchor("Électroménager") == "electromenager"
+    assert _squash_anchor("ガス") != _squash_anchor("カス")
+    assert _squash_anchor("किताब") != _squash_anchor("कताब")
+
+
+def test_resolve_accepts_non_latin_anchored_value_and_refuses_unanchored() -> None:
+    stub_ok = _stub({"reference_document": "北京合同"})
+    root_ok: dict[str, Any] = {"reference_document": ""}
+    resolved_ok = DenseOrchestrator._resolve_root_identity(
+        stub_ok, root_ok, _spec_by_path(["reference_document"]), "文档标题 北京合同", "t"
+    )
+    assert resolved_ok == {"reference_document": "北京合同"}
+    assert root_ok["reference_document"] == "北京合同"
+
+    stub_bad = _stub({"reference_document": "Москва"})
+    root_bad: dict[str, Any] = {"reference_document": ""}
+    resolved_bad = DenseOrchestrator._resolve_root_identity(
+        stub_bad, root_bad, _spec_by_path(["reference_document"]), "Договор Казань", "t"
+    )
+    assert resolved_bad == {}
+    assert root_bad["reference_document"] == ""
+
+
+def test_ids_not_in_text_verifies_non_latin_identifiers() -> None:
+    nodes = [
+        {"path": "items[]", "ids": {"code": "Москва"}},
+        {"path": "items[]", "ids": {"code": "Казань"}},
+    ]
+    missing = DenseOrchestrator._ids_not_in_text(nodes, _squash_anchor("Договор Москва"))
+    assert missing == [nodes[1]]

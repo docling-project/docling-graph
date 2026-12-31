@@ -12,6 +12,9 @@ from docling_graph.core.extractors.contracts.dense.models import DenseSkeletonNo
 from docling_graph.core.extractors.contracts.dense.orchestrator import (
     DenseOrchestrator,
     DenseOrchestratorConfig,
+    _build_chunk_owner_map,
+    _fold_text,
+    _text_phrase_key,
     chunk_batches_by_token_limit,
     normalize_skeleton_batch,
     prune_barren_branches,
@@ -3387,3 +3390,43 @@ def test_merge_filled_adjacency_requires_preceding_emission_in_that_batch() -> N
     stats: dict[str, int] = {}
     merge_filled_into_root(path_filled, path_descriptors, catalog, stats_out=stats)
     assert stats["recovered_adjacency"] == 0
+
+
+def test_text_phrase_key_and_fold_text_preserve_non_latin_and_script_marks() -> None:
+    assert (
+        _text_phrase_key("Договор: Москва-Север, раздел 2") == "_ДОГОВОР_МОСКВА_СЕВЕР_РАЗДЕЛ_2_"  # noqa: RUF001
+    )
+    assert _text_phrase_key("Αθήνα (Ελλάδα)") == "_ΑΘΗΝΑ_ΕΛΛΑΔΑ_"
+    assert _text_phrase_key("项目：北京") == "_项目_北京_"  # noqa: RUF001
+    assert _text_phrase_key("ガス") != _text_phrase_key("カス")
+    assert _text_phrase_key("किताब") != _text_phrase_key("कताब")
+    assert _fold_text("ガス") != _fold_text("カス")
+    assert _fold_text("Électroménager") == "electromenager"
+
+
+def test_build_chunk_owner_map_matches_non_latin_parents() -> None:
+    from docling_graph.core.utils.entity_name_normalizer import normalize_entity_name
+
+    # Head anchor + carry (tests _fold_text -> _text_phrase_key consistency on kana voicing)
+    kana_parents = [
+        (0, normalize_entity_name("ガス供給")),
+        (1, normalize_entity_name("カス供給")),
+    ]
+    kana_chunks = {
+        0: "セクション ガス供給 についての説明。",
+        1: "続きの詳細（名前なし）。",  # noqa: RUF001
+        2: "別のセクション カス供給 の項目。",
+    }
+    assert _build_chunk_owner_map(kana_chunks, kana_parents) == {0: 0, 1: 0, 2: 1}
+
+    # Full-text anchor for Cyrillic when parent appears beyond the head window
+    cyr_parents = [
+        (0, normalize_entity_name("Москва Север")),
+        (1, normalize_entity_name("Казань Центр")),
+    ]
+    padding = "общий текст " * 40
+    cyr_chunks = {
+        0: f"{padding}подразделение Москва Север содержит детали.",
+        1: f"{padding}подразделение Казань Центр содержит детали.",
+    }
+    assert _build_chunk_owner_map(cyr_chunks, cyr_parents) == {0: 0, 1: 1}

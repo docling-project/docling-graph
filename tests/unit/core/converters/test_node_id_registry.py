@@ -200,3 +200,11 @@ def test_script_specific_marks_keep_identities_distinct(registry, a, b):
     assert registry.get_node_id(CityModel(city_name=a)) != registry.get_node_id(
         CityModel(city_name=b)
     )
+
+
+@pytest.mark.parametrize(("a", "b"), [("🚀", "🌍"), ("☀️", "❤️")])
+def test_symbol_and_vs16_emoji_identities_stay_distinct(registry, a, b):
+    """Symbol-only and VS16 emoji identity values must not collapse to one fingerprint."""
+    assert registry.get_node_id(CityModel(city_name=a)) != registry.get_node_id(
+        CityModel(city_name=b)
+    )
